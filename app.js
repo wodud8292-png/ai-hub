@@ -102,6 +102,8 @@
   let sbChannel = null;
   let sbAuthSub = null;
   let sbSession = null;
+  let sbCfg = { url: '', key: '' };
+  let cloudProxyState = { checked: false, ready: false, provider: '', allowlistActive: false, error: '' };
 
   function activeRoom() {
     return state.rooms.find(r => r.id === state.activeRoomId) || state.rooms[0];
@@ -118,6 +120,14 @@
 
   function hasLiveAiKey() {
     return Boolean((aiKeys.geminiKey || '').trim() || (aiKeys.openrouterKey || '').trim());
+  }
+
+  function hasCloudProxy() {
+    return Boolean(sbClient && sbSession && cloudProxyState.ready);
+  }
+
+  function hasLiveAi() {
+    return hasCloudProxy() || hasLiveAiKey();
   }
 
   // Theme
@@ -141,8 +151,10 @@
     const banner = $('demoBanner');
     if (sbClient && sbSession) {
       chip.classList.add('is-live');
-      lbl.textContent = hasLiveAiKey() ? '실시간 AI+DB' : '실시간 DB';
-      banner.hidden = hasLiveAiKey();
+      if (cloudProxyState.ready) lbl.textContent = '클라우드 AI+DB';
+      else if (hasLiveAiKey()) lbl.textContent = '실시간 AI+DB';
+      else lbl.textContent = '실시간 DB';
+      banner.hidden = hasLiveAi();
     } else if (hasLiveAiKey()) {
       chip.classList.add('is-live');
       lbl.textContent = '실시간 AI 연결됨';
@@ -446,6 +458,106 @@
     return [...AI_MEMBERS];
   }
 
+  function sbEdgeUrl() {
+    const base = String(sbCfg.url || '').replace(/\/+$/, '');
+    return base ? `${base}/functions/v1/ai-hub-chat` : '';
+  }
+
+  async function probeCloudProxy(notify = false) {
+    const st = $('cloudProxyStatus');
+    const url = sbEdgeUrl();
+    if (!sbClient || !sbSession || !url || !sbCfg.key) {
+      cloudProxyState = { checked: false, ready: false, provider: '', allowlistActive: false, error: '' };
+      if (st) st.textContent = '';
+      if ($('btnTestCloudProxy')) $('btnTestCloudProxy').hidden = true;
+      renderModeChip();
+      return false;
+    }
+    if ($('btnTestCloudProxy')) $('btnTestCloudProxy').hidden = false;
+    if (st) st.textContent = '클라우드 AI 키 확인 중...';
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: sbCfg.key,
+          Authorization: `Bearer ${sbSession.access_token}`,
+        },
+        body: JSON.stringify({ action: 'ping' }),
+      });
+      if (res.status === 404) {
+        cloudProxyState = { checked: true, ready: false, provider: '', allowlistActive: false, error: '함수 미배포' };
+        if (st) st.textContent = '클라우드 AI 함수(ai-hub-chat)가 아직 배포되지 않았어요. "Edge Function 복사"로 배포하면 폰에서도 키 없이 쓸 수 있습니다.';
+        renderModeChip();
+        if (notify) toast('ai-hub-chat 함수를 먼저 배포해 주세요');
+        return false;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        const msg = data?.error || `HTTP ${res.status}`;
+        cloudProxyState = { checked: true, ready: false, provider: '', allowlistActive: false, error: msg };
+        if (st) st.textContent = `클라우드 키 대기: ${msg}`;
+        renderModeChip();
+        if (notify) toast(`클라우드 키 오류: ${msg}`);
+        return false;
+      }
+      cloudProxyState = {
+        checked: true,
+        ready: true,
+        provider: data.provider || 'gemini',
+        allowlistActive: Boolean(data.allowlistActive),
+        error: '',
+      };
+      const allowNote = cloudProxyState.allowlistActive ? ' · 이메일 잠금 ON' : ' · 권장: ALLOWED_EMAILS 설정';
+      if (st) st.textContent = `클라우드 키 준비 완료! (${cloudProxyState.provider}${allowNote}) — 브라우저 API 키 없이 모든 기기에서 동작합니다.`;
+      renderModeChip();
+      if (notify) toast('클라우드 AI 키 연결 성공!');
+      return true;
+    } catch (e) {
+      cloudProxyState = { checked: true, ready: false, provider: '', allowlistActive: false, error: e.message };
+      if (st) st.textContent = `클라우드 키 확인 실패: ${e.message}`;
+      renderModeChip();
+      if (notify) toast('클라우드 키 확인 실패');
+      return false;
+    }
+  }
+
+  async function callCloudProxy(member, userText, history) {
+    const url = sbEdgeUrl();
+    const { data: { session } } = await sbClient.auth.getSession();
+    const token = session?.access_token || sbSession?.access_token || '';
+    if (!url || !token) throw new Error('Supabase 로그인이 만료되었습니다.');
+    const send = () => fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: sbCfg.key,
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        memberId: member.id,
+        persona: member.persona,
+        userText,
+        history: history.slice(-8).map(m => ({
+          sender: m.sender === 'user' ? '사용자' : memberById(m.sender).name,
+          text: m.text,
+        })),
+        mainModel: (aiKeys.geminiModel || 'gemini-helium').trim(),
+        speedMode: aiKeys.speedMode || 'hybrid',
+      }),
+    });
+    let res = await send();
+    if (res.status === 429) {
+      await sleep(2200 + Math.floor(Math.random() * 500));
+      res = await send();
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.ok || !data?.reply) {
+      throw new Error(data?.error || `클라우드 프록시 HTTP ${res.status}`);
+    }
+    return String(data.reply).trim();
+  }
+
   async function handleUserSend(text) {
     if (!text.trim() || isResponding) return;
     isResponding = true;
@@ -457,7 +569,8 @@
     await pushMessage('user', text, false, targetRoom);
 
     const responders = pickResponders(text);
-    const live = hasLiveAiKey();
+    const useCloud = hasCloudProxy();
+    const live = useCloud || hasLiveAiKey();
     const BATCH_SIZE = 3;
 
     for (let start = 0; start < responders.length; start += BATCH_SIZE) {
@@ -470,7 +583,9 @@
         try {
           let reply = '';
           let isDemo = !live;
-          if (live && aiKeys.geminiKey?.trim()) {
+          if (useCloud) {
+            reply = await callCloudProxy(member, text, batchHistory);
+          } else if (live && aiKeys.geminiKey?.trim()) {
             reply = await callGemini(member, text, batchHistory);
           } else if (live && aiKeys.openrouterKey?.trim()) {
             reply = await callOpenRouter(member, text, batchHistory);
@@ -598,23 +713,29 @@
     }
   }
 
-  async function connectSupabase(url, key, quiet = false) {
+  async function connectSupabase(rawUrl, key, quiet = false) {
     const st = $('sbStatus');
+    const url = String(rawUrl || '').trim().replace(/\/+$/, '');
     try {
       if (!url || !key) throw new Error('URL과 Anon 키를 입력하세요.');
       if (key.includes('service_role')) throw new Error('service_role 키는 브라우저에 넣으면 안 됩니다.');
       st.textContent = '연결 중...';
+      sbCfg = { url, key };
       const mod = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm');
       sbClient = mod.createClient(url, key);
       if (sbAuthSub?.data?.subscription) sbAuthSub.data.subscription.unsubscribe();
       sbAuthSub = sbClient.auth.onAuthStateChange(async (_evt, session) => {
         sbSession = session;
         $('btnPushRoomSb').hidden = !session;
+        $('btnTestCloudProxy').hidden = !session;
         if (session) {
           st.textContent = `실시간 연결됨 (${session.user.email})`;
           await pullRoomsFromSupabase();
           await subscribeSb();
+          await probeCloudProxy(false);
         } else {
+          cloudProxyState = { checked: false, ready: false, provider: '', allowlistActive: false, error: '' };
+          $('cloudProxyStatus').textContent = '';
           st.textContent = '키 확인 완료! 이메일 매직링크로 로그인하세요.';
         }
         renderModeChip();
@@ -623,16 +744,25 @@
       sbSession = session;
       $('sbAuthRow').hidden = false;
       $('btnPushRoomSb').hidden = !session;
+      $('btnTestCloudProxy').hidden = !session;
       st.textContent = session ? `실시간 연결됨 (${session.user.email})` : '키 확인 완료! 이메일 매직링크로 로그인하세요.';
       if (session) {
         await pullRoomsFromSupabase();
         await subscribeSb();
+        await probeCloudProxy(false);
+      } else {
+        cloudProxyState = { checked: false, ready: false, provider: '', allowlistActive: false, error: '' };
+        $('cloudProxyStatus').textContent = '';
       }
       renderModeChip();
       if (!quiet) toast('Supabase 확인 완료');
     } catch (e) {
       sbClient = null;
+      sbCfg = { url: '', key: '' };
+      cloudProxyState = { checked: false, ready: false, provider: '', allowlistActive: false, error: '' };
       $('btnPushRoomSb').hidden = true;
+      $('btnTestCloudProxy').hidden = true;
+      $('cloudProxyStatus').textContent = '';
       st.textContent = `연결 실패: ${e.message}`;
       renderModeChip();
     }
@@ -723,7 +853,7 @@
     const id = `room-${Date.now()}`;
     const room = {
       id, title, dateLabel: '오늘',
-      messages: [{ id: `w_${Date.now()}`, sender: 'gemini', text: `"${title}" 방을 열었어요! 편하게 말씀해 주세요.`, time: timeLabel(), demo: !hasLiveAiKey() }],
+      messages: [{ id: `w_${Date.now()}`, sender: 'gemini', text: `"${title}" 방을 열었어요! 편하게 말씀해 주세요.`, time: timeLabel(), demo: !hasLiveAi() }],
     };
     if (sbClient && sbSession) {
       const { data } = await sbClient.from('rooms').insert({ slug: id, topic: title, status: 'open' }).select().single();
@@ -828,9 +958,19 @@
       toast('SQL 파일을 불러오지 못했습니다. 저장소에서 복사해 주세요.');
     }
   });
+  $('btnCopyEdgeFn').addEventListener('click', async () => {
+    try {
+      const res = await fetch('supabase/functions/ai-hub-chat/index.ts');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      copyText(await res.text(), 'Edge Function 코드');
+    } catch {
+      toast('Edge Function 파일을 불러오지 못했습니다. 저장소에서 복사해 주세요.');
+    }
+  });
+  $('btnTestCloudProxy').addEventListener('click', () => probeCloudProxy(true));
   $('btnPushRoomSb').addEventListener('click', pushActiveRoomToSupabase);
   $('btnSaveSb').addEventListener('click', () => {
-    const url = $('sbUrlInput').value.trim();
+    const url = $('sbUrlInput').value.trim().replace(/\/+$/, '');
     const key = $('sbAnonInput').value.trim();
     writeJson(SB_CFG_KEY, { url, key });
     connectSupabase(url, key, false);
@@ -839,10 +979,14 @@
     if (sbAuthSub?.data?.subscription) { sbAuthSub.data.subscription.unsubscribe(); sbAuthSub = null; }
     if (sbClient && sbChannel) await sbClient.removeChannel(sbChannel);
     sbClient = null; sbChannel = null; sbSession = null;
+    sbCfg = { url: '', key: '' };
+    cloudProxyState = { checked: false, ready: false, provider: '', allowlistActive: false, error: '' };
     try { localStorage.removeItem(SB_CFG_KEY); } catch {}
     $('sbUrlInput').value = ''; $('sbAnonInput').value = '';
     $('sbAuthRow').hidden = true;
     $('btnPushRoomSb').hidden = true;
+    $('btnTestCloudProxy').hidden = true;
+    $('cloudProxyStatus').textContent = '';
     $('sbStatus').textContent = '연결을 해제했습니다.';
     renderModeChip();
   });

@@ -140,17 +140,19 @@
           <div id="aiKeyStatus" class="drawer-status"></div>
         </section>
 
-        <!-- Supabase Realtime Sync -->
+        <!-- Supabase Realtime Sync + Cloud Key Proxy -->
         <section class="drawer-section">
-          <h3>2. Supabase 실시간 동기화 (선택 · 무료)</h3>
-          <p class="drawer-desc">① supabase.com 무료 프로젝트 생성 → ② <strong>SQL 복사</strong> 후 SQL Editor에서 실행 → ③ 아래에 Project URL &amp; Anon 키 입력 후 매직링크 로그인. <strong>Anon 키만</strong> 입력하세요.</p>
+          <h3>2. Supabase 동기화 + 클라우드 키 보관 (무료 · 폰 추천)</h3>
+          <p class="drawer-desc">키를 <strong>Supabase Secrets</strong>에 한 번만 저장하면, 핸드폰·다른 PC에서도 <strong>매직링크 로그인만으로</strong> API 키 재입력 없이 6명 AI + 대화 동기화를 바로 씁니다. ① 무료 프로젝트 생성 → ② <strong>SQL 스키마 복사</strong> 실행 → ③ <strong>Edge Function 복사</strong>로 <code>ai-hub-chat</code> 배포 + Secrets(<code>GEMINI_API_KEY</code>, <code>ALLOWED_EMAILS</code>) 등록 → ④ 아래 연결 &amp; 로그인.</p>
           <div class="drawer-btn-row wrap">
             <button id="btnCopySbSql" type="button" class="d-btn d-secondary">SQL 스키마 복사</button>
+            <button id="btnCopyEdgeFn" type="button" class="d-btn d-secondary">Edge Function 복사</button>
+            <button id="btnTestCloudProxy" type="button" class="d-btn d-secondary" hidden>클라우드 키 테스트</button>
             <button id="btnPushRoomSb" type="button" class="d-btn d-secondary" hidden>현재 방 DB로 올리기</button>
           </div>
           <label class="field-label" for="sbUrlInput">Project URL</label>
           <input id="sbUrlInput" type="url" class="drawer-input mono" placeholder="https://xxxx.supabase.co" autocomplete="off" />
-          <label class="field-label" for="sbAnonInput">Anon / Publishable Key</label>
+          <label class="field-label" for="sbAnonInput">Anon / Publishable Key (service_role 절대 금지)</label>
           <input id="sbAnonInput" type="password" class="drawer-input mono" placeholder="eyJ..." autocomplete="off" />
           <div class="drawer-btn-row">
             <button id="btnSaveSb" type="button" class="d-btn d-primary">연결 확인</button>
@@ -164,6 +166,7 @@
             </div>
           </div>
           <div id="sbStatus" class="drawer-status"></div>
+          <div id="cloudProxyStatus" class="drawer-status"></div>
         </section>
 
         <!-- Free Web Paste Bridge -->
