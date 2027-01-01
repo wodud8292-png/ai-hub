@@ -320,7 +320,7 @@
     if (selectedTarget !== 'all') return [memberById(selectedTarget)];
     const mentioned = AI_MEMBERS.filter(m => text.includes(`@${m.name}`) || text.toLowerCase().includes(`@${m.id}`));
     if (mentioned.length) return mentioned;
-    return [memberById('gemini'), memberById('claude'), memberById('gpt'), memberById('grok'), memberById('habiseo')];
+    return [...AI_MEMBERS];
   }
 
   async function handleUserSend(text) {
