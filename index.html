@@ -102,19 +102,32 @@
         <!-- Live AI API Keys (local browser only) -->
         <section class="drawer-section">
           <h3>1. 진짜 AI 자동 응답 (내 브라우저에만 저장)</h3>
-          <p class="drawer-desc">키가 없으면 데모 응답으로 동작합니다. <strong>무료 Gemini API 키</strong>(Google AI Studio) 또는 <strong>OpenRouter 무료 키</strong>를 넣으면 실제로 AI가 순서대로 대화해요. 공개 GitHub에는 절대 올라가지 않습니다.</p>
+          <p class="drawer-desc">키가 없으면 데모 응답으로 동작합니다. <strong>무료 Gemini API 키</strong>(Google AI Studio) 또는 <strong>OpenRouter 무료 키</strong>를 넣으면 실제로 AI가 순서대로 대화해요. 공개 GitHub에는 절대 올라가지 않으며, <em>무료 티어 키는 모델 개선에 활용될 수 있어 민감정보는 적지 마세요.</em></p>
 
           <label class="field-label" for="geminiKeyInput">Gemini API Key (무료 티어)</label>
           <input id="geminiKeyInput" type="password" class="drawer-input" placeholder="AIza..." autocomplete="off" />
 
-          <label class="field-label" for="geminiModelInput">Gemini 모델</label>
-          <input id="geminiModelInput" type="text" class="drawer-input mono" value="gemini-2.5-flash" />
+          <label class="field-label" for="geminiModelInput">Gemini 모델 (자동 탐색 지원)</label>
+          <input id="geminiModelInput" list="geminiModelsList" type="text" class="drawer-input mono" value="gemini-helium" />
+          <datalist id="geminiModelsList">
+            <option value="gemini-helium"></option>
+            <option value="gemini-3.5-flash-lite"></option>
+            <option value="gemini-3.8-flash"></option>
+            <option value="gemini-4-hydrogen"></option>
+          </datalist>
+
+          <label class="field-label" for="replyModeSelect">전체 답장 시 응답 인원</label>
+          <select id="replyModeSelect" class="drawer-input">
+            <option value="all">6명 모두 답하기 (제미나이·클로드·GPT·Grok·하비서·뮤즈)</option>
+            <option value="core">핵심 3명만 빠르게 (제미나이·클로드·GPT — 무료 한도 절약)</option>
+          </select>
 
           <label class="field-label" for="openrouterKeyInput">OpenRouter API Key (선택 · :free 모델용)</label>
           <input id="openrouterKeyInput" type="password" class="drawer-input" placeholder="sk-or-..." autocomplete="off" />
 
-          <div class="drawer-btn-row">
+          <div class="drawer-btn-row wrap">
             <button id="btnSaveAiKeys" type="button" class="d-btn d-primary">저장 &amp; 활성화</button>
+            <button id="btnTestAiKey" type="button" class="d-btn d-secondary">연결 테스트</button>
             <button id="btnClearAiKeys" type="button" class="d-btn d-ghost">키 지우기</button>
           </div>
           <div id="aiKeyStatus" class="drawer-status"></div>
@@ -122,8 +135,12 @@
 
         <!-- Supabase Realtime Sync -->
         <section class="drawer-section">
-          <h3>2. Supabase 실시간 동기화 (선택)</h3>
-          <p class="drawer-desc">연결하면 Antigravity · 하비서 · 폰이 같은 단톡방에 실시간으로 말을 띄웁니다. <strong>Anon 키만</strong> 입력하세요.</p>
+          <h3>2. Supabase 실시간 동기화 (선택 · 무료)</h3>
+          <p class="drawer-desc">① supabase.com 무료 프로젝트 생성 → ② <strong>SQL 복사</strong> 후 SQL Editor에서 실행 → ③ 아래에 Project URL &amp; Anon 키 입력 후 매직링크 로그인. <strong>Anon 키만</strong> 입력하세요.</p>
+          <div class="drawer-btn-row wrap">
+            <button id="btnCopySbSql" type="button" class="d-btn d-secondary">SQL 스키마 복사</button>
+            <button id="btnPushRoomSb" type="button" class="d-btn d-secondary" hidden>현재 방 DB로 올리기</button>
+          </div>
           <label class="field-label" for="sbUrlInput">Project URL</label>
           <input id="sbUrlInput" type="url" class="drawer-input mono" placeholder="https://xxxx.supabase.co" autocomplete="off" />
           <label class="field-label" for="sbAnonInput">Anon / Publishable Key</label>

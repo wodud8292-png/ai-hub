@@ -91,11 +91,14 @@
 
   let state = readJson(STORAGE_KEY, null);
   if (!state?.rooms?.length) state = defaultState();
-  let aiKeys = readJson(AI_KEY_STORE, { geminiKey: '', geminiModel: 'gemini-2.5-flash', openrouterKey: '' });
+  let aiKeys = readJson(AI_KEY_STORE, { geminiKey: '', geminiModel: 'gemini-helium', openrouterKey: '', replyMode: 'all' });
+  if (aiKeys.geminiModel === 'gemini-2.5-flash') aiKeys.geminiModel = 'gemini-helium';
+  if (!aiKeys.replyMode) aiKeys.replyMode = 'all';
   let selectedTarget = 'all';
   let isResponding = false;
   let sbClient = null;
   let sbChannel = null;
+  let sbAuthSub = null;
   let sbSession = null;
 
   function activeRoom() {
@@ -241,35 +244,69 @@
   // Push message locally + optional Supabase
   async function pushMessage(sender, text, demo = false) {
     const room = activeRoom();
-    const msg = { id: `m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, sender, text: text.trim(), time: timeLabel(), demo };
+    const clientId = `m_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const msg = { id: clientId, sender, text: text.trim(), time: timeLabel(), demo };
     room.messages.push(msg);
     writeJson(STORAGE_KEY, state);
     renderSidebar();
     renderMessages(true);
     if (sbClient && sbSession && room.sbId) {
-      await sbClient.from('messages').insert({
+      const { error } = await sbClient.from('messages').insert({
         room_id: room.sbId,
         round: 1,
         sender,
         stance: sender === 'user' ? '질문' : '근거',
         body: msg.text,
-        metadata: { demo, time: msg.time },
+        metadata: { demo, time: msg.time, client_id: clientId },
       });
+      if (error) toast(`DB 저장 오류: ${error.message}`);
     }
   }
 
+  // Gemini dynamic model discovery (handles retired/restricted models automatically)
+  async function discoverGeminiModel(key) {
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+      headers: { 'x-goog-api-key': key },
+    });
+    if (!res.ok) throw new Error(`모델 목록 조회 실패 (HTTP ${res.status})`);
+    const data = await res.json();
+    const list = (data.models || [])
+      .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+      .map(m => String(m.name || '').replace(/^models\//, ''))
+      .filter(n => n.startsWith('gemini-') && !/(embedding|tts|image|video|audio|live|robotics|transcribe)/i.test(n));
+    const prefs = ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.5-flash', 'gemini-3.1-flash-lite'];
+    for (const p of prefs) if (list.includes(p)) return p;
+    return list[0] || 'gemini-helium';
+  }
+
   // Live AI API Callers (Browser-side only with user's own key)
-  async function callGemini(member, userText, history) {
-    const key = aiKeys.geminiKey.trim();
-    const model = (aiKeys.geminiModel || 'gemini-2.5-flash').trim();
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
-    const ctx = history.slice(-8).map(m => `${m.sender === 'user' ? '사용자' : memberById(m.sender).name}: ${m.text}`).join('\n');
-    const prompt = `${member.persona}\n\n[최근 단톡방 대화]\n${ctx}\n\n방금 사용자 말: "${userText}"\n위 대화 맥락을 이어서 자연스럽게 한 번만 답하세요. 말머리 이름 표시는 빼고 본문만 적으세요.`;
+  async function requestGemini(key, model, prompt) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.7, maxOutputTokens: 260 } }),
     });
+    return res;
+  }
+
+  async function callGemini(member, userText, history) {
+    const key = aiKeys.geminiKey.trim();
+    let model = (aiKeys.geminiModel || 'gemini-helium').trim();
+    const ctx = history.slice(-8).map(m => `${m.sender === 'user' ? '사용자' : memberById(m.sender).name}: ${m.text}`).join('\n');
+    const prompt = `${member.persona}\n\n[최근 단톡방 대화]\n${ctx}\n\n방금 사용자 말: "${userText}"\n위 대화 맥락을 이어서 자연스럽게 한 번만 답하세요. 말머리 이름 표시는 빼고 본문만 적으세요.`;
+    let res = await requestGemini(key, model, prompt);
+    if (res.status === 404) {
+      const alt = await discoverGeminiModel(key);
+      if (alt && alt !== model) {
+        model = alt;
+        aiKeys.geminiModel = alt;
+        writeJson(AI_KEY_STORE, aiKeys);
+        if ($('geminiModelInput')) $('geminiModelInput').value = alt;
+        res = await requestGemini(key, model, prompt);
+      }
+    }
+    if (res.status === 429) throw new Error('분당 요청 한도 초과(429) — 잠시 후 다시 보내거나 ⚙️에서 핵심 3명 모드로 바꿔 보세요.');
     if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
     const data = await res.json();
     const out = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
@@ -292,6 +329,7 @@
         max_tokens: 260,
       }),
     });
+    if (res.status === 429) throw new Error('OpenRouter 요청 한도 초과(429)');
     if (!res.ok) throw new Error(`OpenRouter HTTP ${res.status}`);
     const data = await res.json();
     const out = data?.choices?.[0]?.message?.content?.trim();
@@ -320,6 +358,7 @@
     if (selectedTarget !== 'all') return [memberById(selectedTarget)];
     const mentioned = AI_MEMBERS.filter(m => text.includes(`@${m.name}`) || text.toLowerCase().includes(`@${m.id}`));
     if (mentioned.length) return mentioned;
+    if (aiKeys.replyMode === 'core') return [memberById('gemini'), memberById('claude'), memberById('gpt')];
     return [...AI_MEMBERS];
   }
 
@@ -335,7 +374,8 @@
     const responders = pickResponders(text);
     const live = hasLiveAiKey();
 
-    for (const member of responders) {
+    for (let i = 0; i < responders.length; i++) {
+      const member = responders[i];
       showTyping(member);
       try {
         let reply = '';
@@ -354,7 +394,7 @@
         showTyping(null);
         await pushMessage(member.id, `(연결 오류로 데모 응답 전환: ${err.message})\n${buildDemoReply(member, text)}`, true);
       }
-      await sleep(160);
+      if (i < responders.length - 1) await sleep(live ? 400 : 160);
     }
 
     isResponding = false;
@@ -393,7 +433,74 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 400);
   }
 
-  // Optional Supabase
+  // Optional Supabase (Bidirectional Realtime Sync)
+  async function pullRoomsFromSupabase() {
+    if (!sbClient || !sbSession) return;
+    const { data: rooms, error } = await sbClient.from('rooms').select('*').order('created_at', { ascending: false }).limit(20);
+    if (error) { $('sbStatus').textContent = `방 조회 오류: ${error.message}`; return; }
+    if (!rooms?.length) return;
+    const { data: msgs } = await sbClient.from('messages').select('*').order('created_at', { ascending: true }).limit(500);
+    const remoteRooms = rooms.map(r => ({
+      id: r.slug,
+      sbId: r.id,
+      title: r.topic,
+      dateLabel: (r.created_at || '').slice(0, 10) || '오늘',
+      messages: (msgs || []).filter(m => m.room_id === r.id).map(m => ({
+        id: m.metadata?.client_id || m.id,
+        sbMsgId: m.id,
+        sender: m.sender,
+        text: m.body,
+        time: m.metadata?.time || timeLabel(new Date(m.created_at)),
+        demo: Boolean(m.metadata?.demo),
+      })),
+    }));
+    const localOnly = state.rooms.filter(lr => !remoteRooms.some(rr => rr.id === lr.id));
+    state.rooms = [...remoteRooms, ...localOnly];
+    if (!state.rooms.some(r => r.id === state.activeRoomId)) state.activeRoomId = state.rooms[0].id;
+    writeJson(STORAGE_KEY, state);
+    renderAll();
+  }
+
+  async function pushActiveRoomToSupabase() {
+    if (!sbClient || !sbSession) return toast('먼저 Supabase에 로그인하세요');
+    const room = activeRoom();
+    if (!room.sbId) {
+      const slug = `${room.id}-${Date.now().toString(36).slice(-4)}`;
+      const { data, error } = await sbClient.from('rooms').insert({ slug: room.id, topic: room.title, status: 'debating' }).select().single();
+      if (error) {
+        const retry = await sbClient.from('rooms').select('*').eq('slug', room.id).single();
+        if (retry.data?.id) {
+          room.sbId = retry.data.id;
+        } else {
+          const alt = await sbClient.from('rooms').insert({ slug, topic: room.title, status: 'debating' }).select().single();
+          if (alt.error) return toast(`방 업로드 실패: ${alt.error.message}`);
+          room.sbId = alt.data.id;
+          room.id = slug;
+          state.activeRoomId = slug;
+        }
+      } else if (data?.id) {
+        room.sbId = data.id;
+      }
+      if (room.messages.length) {
+        const rows = room.messages.map(m => ({
+          room_id: room.sbId,
+          round: 1,
+          sender: m.sender,
+          stance: m.sender === 'user' ? '질문' : '근거',
+          body: m.text,
+          metadata: { demo: Boolean(m.demo), time: m.time, client_id: m.id },
+        }));
+        const { error: mErr } = await sbClient.from('messages').insert(rows);
+        if (mErr) return toast(`메시지 업로드 오류: ${mErr.message}`);
+      }
+      writeJson(STORAGE_KEY, state);
+      renderAll();
+      toast('현재 방을 Supabase에 올렸어요!');
+    } else {
+      toast('이미 Supabase와 실시간 연결된 방입니다.');
+    }
+  }
+
   async function connectSupabase(url, key, quiet = false) {
     const st = $('sbStatus');
     try {
@@ -402,15 +509,33 @@
       st.textContent = '연결 중...';
       const mod = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm');
       sbClient = mod.createClient(url, key);
+      if (sbAuthSub?.data?.subscription) sbAuthSub.data.subscription.unsubscribe();
+      sbAuthSub = sbClient.auth.onAuthStateChange(async (_evt, session) => {
+        sbSession = session;
+        $('btnPushRoomSb').hidden = !session;
+        if (session) {
+          st.textContent = `실시간 연결됨 (${session.user.email})`;
+          await pullRoomsFromSupabase();
+          await subscribeSb();
+        } else {
+          st.textContent = '키 확인 완료! 이메일 매직링크로 로그인하세요.';
+        }
+        renderModeChip();
+      });
       const { data: { session } } = await sbClient.auth.getSession();
       sbSession = session;
       $('sbAuthRow').hidden = false;
+      $('btnPushRoomSb').hidden = !session;
       st.textContent = session ? `실시간 연결됨 (${session.user.email})` : '키 확인 완료! 이메일 매직링크로 로그인하세요.';
-      if (session) await subscribeSb();
+      if (session) {
+        await pullRoomsFromSupabase();
+        await subscribeSb();
+      }
       renderModeChip();
       if (!quiet) toast('Supabase 확인 완료');
     } catch (e) {
       sbClient = null;
+      $('btnPushRoomSb').hidden = true;
       st.textContent = `연결 실패: ${e.message}`;
       renderModeChip();
     }
@@ -423,13 +548,23 @@
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, payload => {
         const row = payload.new;
         if (!row) return;
-        const room = state.rooms.find(r => r.sbId === row.room_id) || activeRoom();
-        if (room.messages.some(m => m.text === row.body && m.sender === row.sender)) return;
-        room.messages.push({ id: row.id, sender: row.sender, text: row.body, time: timeLabel(new Date(row.created_at)), demo: false });
+        const room = state.rooms.find(r => r.sbId === row.room_id);
+        if (!room) { pullRoomsFromSupabase(); return; }
+        const cid = row.metadata?.client_id;
+        if (room.messages.some(m => m.sbMsgId === row.id || (cid && m.id === cid))) return;
+        room.messages.push({
+          id: cid || row.id,
+          sbMsgId: row.id,
+          sender: row.sender,
+          text: row.body,
+          time: row.metadata?.time || timeLabel(new Date(row.created_at)),
+          demo: Boolean(row.metadata?.demo),
+        });
         writeJson(STORAGE_KEY, state);
         renderSidebar();
         renderMessages(true);
       })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'rooms' }, () => pullRoomsFromSupabase())
       .subscribe();
   }
 
@@ -519,23 +654,75 @@
   $('btnSaveAiKeys').addEventListener('click', () => {
     aiKeys = {
       geminiKey: $('geminiKeyInput').value.trim(),
-      geminiModel: $('geminiModelInput').value.trim() || 'gemini-2.5-flash',
+      geminiModel: $('geminiModelInput').value.trim() || 'gemini-helium',
       openrouterKey: $('openrouterKeyInput').value.trim(),
+      replyMode: $('replyModeSelect').value || 'all',
     };
     writeJson(AI_KEY_STORE, aiKeys);
-    $('aiKeyStatus').textContent = hasLiveAiKey() ? '저장 완료! 이제 메시지 전송 시 진짜 AI가 답해요.' : '키가 비어 있어 데모 모드로 유지됩니다.';
+    $('aiKeyStatus').textContent = hasLiveAiKey()
+      ? `저장 완료! (${aiKeys.geminiKey ? `Gemini: ${aiKeys.geminiModel}` : 'OpenRouter 무료'})`
+      : '키가 비어 있어 데모 모드로 유지됩니다.';
     renderModeChip();
     toast(hasLiveAiKey() ? '실시간 AI 응답 켜짐!' : '데모 모드 유지');
   });
-  $('btnClearAiKeys').addEventListener('click', () => {
-    aiKeys = { geminiKey: '', geminiModel: 'gemini-2.5-flash', openrouterKey: '' };
+  $('btnTestAiKey').addEventListener('click', async () => {
+    const gKey = $('geminiKeyInput').value.trim();
+    const oKey = $('openrouterKeyInput').value.trim();
+    const st = $('aiKeyStatus');
+    if (!gKey && !oKey) { st.textContent = '먼저 Gemini 또는 OpenRouter API 키를 입력해 주세요.'; return; }
+    st.textContent = '연결 확인 중...';
+    try {
+      if (gKey) {
+        let model = $('geminiModelInput').value.trim() || 'gemini-helium';
+        let res = await requestGemini(gKey, model, '한 단어로 "OK"만 답하세요.');
+        if (res.status === 404) {
+          model = await discoverGeminiModel(gKey);
+          $('geminiModelInput').value = model;
+          res = await requestGemini(gKey, model, '한 단어로 "OK"만 답하세요.');
+        }
+        if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
+        aiKeys = { geminiKey: gKey, geminiModel: model, openrouterKey: oKey, replyMode: $('replyModeSelect').value || 'all' };
+        writeJson(AI_KEY_STORE, aiKeys);
+        st.textContent = `연결 성공! 사용 모델: ${model} (저장 완료)`;
+        renderModeChip();
+        toast(`Gemini 연결 성공 (${model})`);
+      } else {
+        const res = await fetch('https://openrouter.ai/api/v1/auth/key', { headers: { Authorization: `Bearer ${oKey}` } });
+        if (!res.ok) throw new Error(`OpenRouter HTTP ${res.status}`);
+        aiKeys = { geminiKey: '', geminiModel: $('geminiModelInput').value.trim() || 'gemini-helium', openrouterKey: oKey, replyMode: $('replyModeSelect').value || 'all' };
+        writeJson(AI_KEY_STORE, aiKeys);
+        st.textContent = 'OpenRouter 키 연결 성공! (저장 완료)';
+        renderModeChip();
+        toast('OpenRouter 연결 성공!');
+      }
+    } catch (e) {
+      st.textContent = `연결 실패: ${e.message}`;
+      toast('연결 테스트 실패');
+    }
+  });
+  $('replyModeSelect').addEventListener('change', () => {
+    aiKeys.replyMode = $('replyModeSelect').value || 'all';
     writeJson(AI_KEY_STORE, aiKeys);
-    $('geminiKeyInput').value = ''; $('openrouterKeyInput').value = '';
+  });
+  $('btnClearAiKeys').addEventListener('click', () => {
+    aiKeys = { geminiKey: '', geminiModel: 'gemini-helium', openrouterKey: '', replyMode: 'all' };
+    writeJson(AI_KEY_STORE, aiKeys);
+    $('geminiKeyInput').value = ''; $('openrouterKeyInput').value = ''; $('geminiModelInput').value = 'gemini-helium'; $('replyModeSelect').value = 'all';
     $('aiKeyStatus').textContent = '저장된 키를 모두 삭제했습니다.';
     renderModeChip();
   });
 
   // Supabase
+  $('btnCopySbSql').addEventListener('click', async () => {
+    try {
+      const res = await fetch('supabase/001_schema_rls_realtime.sql');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      copyText(await res.text(), 'Supabase SQL 스키마');
+    } catch {
+      toast('SQL 파일을 불러오지 못했습니다. 저장소에서 복사해 주세요.');
+    }
+  });
+  $('btnPushRoomSb').addEventListener('click', pushActiveRoomToSupabase);
   $('btnSaveSb').addEventListener('click', () => {
     const url = $('sbUrlInput').value.trim();
     const key = $('sbAnonInput').value.trim();
@@ -543,11 +730,13 @@
     connectSupabase(url, key, false);
   });
   $('btnClearSb').addEventListener('click', async () => {
+    if (sbAuthSub?.data?.subscription) { sbAuthSub.data.subscription.unsubscribe(); sbAuthSub = null; }
     if (sbClient && sbChannel) await sbClient.removeChannel(sbChannel);
     sbClient = null; sbChannel = null; sbSession = null;
     try { localStorage.removeItem(SB_CFG_KEY); } catch {}
     $('sbUrlInput').value = ''; $('sbAnonInput').value = '';
     $('sbAuthRow').hidden = true;
+    $('btnPushRoomSb').hidden = true;
     $('sbStatus').textContent = '연결을 해제했습니다.';
     renderModeChip();
   });
@@ -600,8 +789,9 @@
   // Boot
   initTheme();
   $('geminiKeyInput').value = aiKeys.geminiKey || '';
-  $('geminiModelInput').value = aiKeys.geminiModel || 'gemini-2.5-flash';
+  $('geminiModelInput').value = aiKeys.geminiModel || 'gemini-helium';
   $('openrouterKeyInput').value = aiKeys.openrouterKey || '';
+  $('replyModeSelect').value = aiKeys.replyMode || 'all';
   if (hasLiveAiKey()) $('aiKeyStatus').textContent = '실시간 AI 응답이 켜져 있어요.';
   renderAll();
   const savedSb = readJson(SB_CFG_KEY, null);
