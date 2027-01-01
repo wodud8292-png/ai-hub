@@ -263,18 +263,58 @@
     }
   }
 
+  // Safe API error extraction (never leaks key patterns)
+  async function extractApiError(res, fallback) {
+    try {
+      const txt = await res.text();
+      if (!txt) return fallback;
+      let msg = '';
+      try {
+        const j = JSON.parse(txt);
+        msg = j?.error?.message || j?.message || '';
+      } catch {
+        msg = txt;
+      }
+      msg = String(msg).replace(/AIza[0-9A-Za-z_-]{20,}/g, '[KEY]').replace(/sk-or-[0-9A-Za-z_-]{16,}/g, '[KEY]').replace(/\s+/g, ' ').trim();
+      return msg ? `${fallback}: ${msg.slice(0, 120)}` : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function buildGeminiGenerationConfig(model, includeThinking = true) {
+    const cfg = { maxOutputTokens: 1024 };
+    if (!includeThinking) return cfg;
+    const m = String(model || '').toLowerCase();
+    if (m.startsWith('gemini-helium') || /^gemini-3\.[568]-flash/.test(m)) {
+      cfg.thinkingConfig = { thinkingLevel: 'MINIMAL' };
+    } else if (m.startsWith('gemini-4-') || m.startsWith('gemini-3.')) {
+      cfg.thinkingConfig = { thinkingLevel: 'LOW' };
+    }
+    return cfg;
+  }
+
+  function extractGeminiText(data) {
+    const cand = data?.candidates?.[0];
+    const parts = cand?.content?.parts || [];
+    const text = parts.filter(p => !p.thought && typeof p.text === 'string').map(p => p.text).join('').trim();
+    if (text) return { text, reason: '' };
+    const reason = cand?.finishReason || data?.promptFeedback?.blockReason || '';
+    return { text: '', reason };
+  }
+
   // Gemini dynamic model discovery (handles retired/restricted models automatically)
   async function discoverGeminiModel(key) {
     const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
       headers: { 'x-goog-api-key': key },
     });
-    if (!res.ok) throw new Error(`모델 목록 조회 실패 (HTTP ${res.status})`);
+    if (!res.ok) throw new Error(await extractApiError(res, `모델 목록 조회 실패 (HTTP ${res.status})`));
     const data = await res.json();
     const list = (data.models || [])
       .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
       .map(m => String(m.name || '').replace(/^models\//, ''))
       .filter(n => n.startsWith('gemini-') && !/(embedding|tts|image|video|audio|live|robotics|transcribe)/i.test(n));
-    const prefs = ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.5-flash', 'gemini-3.1-flash-lite'];
+    const prefs = ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.6-flash', 'gemini-3.1-flash-lite'];
     for (const p of prefs) if (list.includes(p)) return p;
     return list[0] || 'gemini-helium';
   }
@@ -282,11 +322,16 @@
   // Live AI API Callers (Browser-side only with user's own key)
   async function requestGemini(key, model, prompt) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-    const res = await fetch(url, {
+    const send = generationConfig => fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.7, maxOutputTokens: 260 } }),
+      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig }),
     });
+    const cfg = buildGeminiGenerationConfig(model, true);
+    let res = await send(cfg);
+    if (res.status === 400 && cfg.thinkingConfig) {
+      return await send(buildGeminiGenerationConfig(model, false));
+    }
     return res;
   }
 
@@ -307,34 +352,44 @@
       }
     }
     if (res.status === 429) throw new Error('분당 요청 한도 초과(429) — 잠시 후 다시 보내거나 ⚙️에서 핵심 3명 모드로 바꿔 보세요.');
-    if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
+    if (!res.ok) throw new Error(await extractApiError(res, `Gemini HTTP ${res.status}`));
     const data = await res.json();
-    const out = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-    if (!out) throw new Error('빈 응답');
-    return out;
+    const { text, reason } = extractGeminiText(data);
+    if (!text) throw new Error(reason ? `빈 응답 (${reason})` : '빈 응답');
+    return text;
   }
+
+  const OPENROUTER_FREE_MODELS = ['google/gemma-4-26b-a4b-it:free', 'google/gemma-4-31b-it:free'];
 
   async function callOpenRouter(member, userText, history) {
     const key = aiKeys.openrouterKey.trim();
     const ctx = history.slice(-8).map(m => `${m.sender === 'user' ? '사용자' : memberById(m.sender).name}: ${m.text}`).join('\n');
-    const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: 'google/gemma-3-27b-it:free',
-        messages: [
-          { role: 'system', content: member.persona },
-          { role: 'user', content: `[최근 단톡방 대화]\n${ctx}\n\n방금 사용자 말: "${userText}"\n말머리 이름 빼고 본문만 2~3줄 답하세요.` },
-        ],
-        max_tokens: 260,
-      }),
-    });
-    if (res.status === 429) throw new Error('OpenRouter 요청 한도 초과(429)');
-    if (!res.ok) throw new Error(`OpenRouter HTTP ${res.status}`);
-    const data = await res.json();
-    const out = data?.choices?.[0]?.message?.content?.trim();
-    if (!out) throw new Error('빈 응답');
-    return out;
+    let lastErr = null;
+    for (const model of OPENROUTER_FREE_MODELS) {
+      const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: 'system', content: member.persona },
+            { role: 'user', content: `[최근 단톡방 대화]\n${ctx}\n\n방금 사용자 말: "${userText}"\n말머리 이름 빼고 본문만 2~3줄 답하세요.` },
+          ],
+          max_tokens: 1024,
+        }),
+      });
+      if (res.status === 404) {
+        lastErr = new Error(await extractApiError(res, `OpenRouter 모델 없음(${model})`));
+        continue;
+      }
+      if (res.status === 429) throw new Error('OpenRouter 요청 한도 초과(429) — 잠시 후 다시 보내 보세요.');
+      if (!res.ok) throw new Error(await extractApiError(res, `OpenRouter HTTP ${res.status}`));
+      const data = await res.json();
+      const raw = String(data?.choices?.[0]?.message?.content || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+      if (!raw) throw new Error('빈 응답');
+      return raw;
+    }
+    throw lastErr || new Error('OpenRouter 무료 모델 호출 실패');
   }
 
   // Smart Demo Reply Generator (honest labeled examples when no API key is configured)
@@ -680,18 +735,22 @@
           $('geminiModelInput').value = model;
           res = await requestGemini(gKey, model, '한 단어로 "OK"만 답하세요.');
         }
-        if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
+        if (res.status === 429) throw new Error('분당 요청 한도 초과(429) — 잠시 후 다시 눌러 보세요.');
+        if (!res.ok) throw new Error(await extractApiError(res, `Gemini HTTP ${res.status}`));
+        const data = await res.json();
+        const { text, reason } = extractGeminiText(data);
+        if (!text) throw new Error(reason ? `응답 비어 있음 (${reason})` : '응답 비어 있음');
         aiKeys = { geminiKey: gKey, geminiModel: model, openrouterKey: oKey, replyMode: $('replyModeSelect').value || 'all' };
         writeJson(AI_KEY_STORE, aiKeys);
-        st.textContent = `연결 성공! 사용 모델: ${model} (저장 완료)`;
+        st.textContent = `연결 성공! (${model} → "${text.slice(0, 16)}") 저장 완료`;
         renderModeChip();
         toast(`Gemini 연결 성공 (${model})`);
       } else {
         const res = await fetch('https://openrouter.ai/api/v1/auth/key', { headers: { Authorization: `Bearer ${oKey}` } });
-        if (!res.ok) throw new Error(`OpenRouter HTTP ${res.status}`);
+        if (!res.ok) throw new Error(await extractApiError(res, `OpenRouter HTTP ${res.status}`));
         aiKeys = { geminiKey: '', geminiModel: $('geminiModelInput').value.trim() || 'gemini-helium', openrouterKey: oKey, replyMode: $('replyModeSelect').value || 'all' };
         writeJson(AI_KEY_STORE, aiKeys);
-        st.textContent = 'OpenRouter 키 연결 성공! (저장 완료)';
+        st.textContent = `OpenRouter 키 연결 성공! (기본 모델: ${OPENROUTER_FREE_MODELS[0]}) 저장 완료`;
         renderModeChip();
         toast('OpenRouter 연결 성공!');
       }
@@ -792,7 +851,11 @@
   $('geminiModelInput').value = aiKeys.geminiModel || 'gemini-helium';
   $('openrouterKeyInput').value = aiKeys.openrouterKey || '';
   $('replyModeSelect').value = aiKeys.replyMode || 'all';
-  if (hasLiveAiKey()) $('aiKeyStatus').textContent = '실시간 AI 응답이 켜져 있어요.';
+  if (hasLiveAiKey()) {
+    $('aiKeyStatus').textContent = aiKeys.geminiKey?.trim()
+      ? `실시간 AI 연결됨 (Gemini: ${aiKeys.geminiModel || 'gemini-helium'})`
+      : `실시간 AI 연결됨 (OpenRouter: ${OPENROUTER_FREE_MODELS[0]})`;
+  }
   renderAll();
   const savedSb = readJson(SB_CFG_KEY, null);
   if (savedSb?.url && savedSb?.key) {
