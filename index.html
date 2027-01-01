@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ai-hub — 멀티 AI 공동 추론 허브</title>
+  <meta name="description" content="Gemini, Claude, GPT, Grok, 하비서(피클), 메타 뮤즈를 하나의 Append-Only 추론 보드와 무료 웹 브리지로 연결하는 프라이버시 우선 멀티 AI 허브." />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <circle cx="5" cy="6" r="2"></circle>
+            <circle cx="19" cy="6" r="2"></circle>
+            <circle cx="5" cy="18" r="2"></circle>
+            <circle cx="19" cy="18" r="2"></circle>
+            <path d="M6.8 7.2 10 10M17.2 7.2 14 10M6.8 16.8 10 14M17.2 16.8 14 14"></path>
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">ai-hub</h1>
+          <p class="brand-sub">멀티 AI 공동 추론 · 실행 오케스트레이터</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="syncIndicator" class="sync-status" title="데이터 저장 위치">
+          <span class="dot"></span>
+          <span id="syncLabel">로컬 저장 모드</span>
+        </span>
+        <button id="btnImportJson" type="button" class="btn btn-ghost" title="JSON 백업 불러오기">가져오기</button>
+        <input id="fileImportJson" type="file" accept="application/json,.json" hidden />
+        <button id="btnExportJson" type="button" class="btn btn-ghost" title="JSON 백업 저장">백업</button>
+        <button id="btnThemeToggle" type="button" class="btn btn-icon" aria-label="테마 전환" title="라이트/다크 전환">
+          <svg id="iconSun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"></path></svg>
+          <svg id="iconMoon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="display:none"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Privacy notice strip -->
+    <div class="privacy-note" role="note">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+      <span>공개 웹 호스팅이지만 <strong>개인 대화·키·설정은 이 브라우저 또는 본인 Supabase 계정에만 저장</strong>됩니다. 민감정보(계좌·주소·전화·비밀번호·API 키)는 토론방에 적지 마세요.</span>
+    </div>
+
+    <!-- Roster Summary -->
+    <section aria-label="참여 AI 구성" class="roster-strip" id="rosterStrip"></section>
+
+    <!-- Navigation Tabs -->
+    <nav role="tablist" aria-label="메뉴" class="nav-tabs">
+      <button type="button" role="tab" aria-selected="true" data-tab="room" class="nav-tab">
+        <span>01</span> 토론방
+      </button>
+      <button type="button" role="tab" aria-selected="false" data-tab="bridge" class="nav-tab">
+        <span>02</span> 무료 AI 브리지
+      </button>
+      <button type="button" role="tab" aria-selected="false" data-tab="export" class="nav-tab">
+        <span>03</span> Drive · 실행 큐
+      </button>
+      <button type="button" role="tab" aria-selected="false" data-tab="sync" class="nav-tab">
+        <span>04</span> 실시간 DB · 설정
+      </button>
+    </nav>
+
+    <!-- TAB 1: COUNCIL ROOM -->
+    <main>
+      <section id="panel-room" class="tab-panel" role="tabpanel">
+        <!-- Room header controls -->
+        <div class="panel-card room-bar">
+          <div class="room-bar-main">
+            <div class="field-inline">
+              <label for="roomSelect" class="meta-label">토론방</label>
+              <select id="roomSelect" class="input select-room"></select>
+              <span id="roomStatusPill" class="status-tag">debating</span>
+            </div>
+            <div class="btn-row">
+              <button id="btnToggleNewRoom" type="button" class="btn btn-secondary">+ 새 토론방</button>
+              <button id="btnSimRound" type="button" class="btn btn-ghost">예시 라운드 추가</button>
+              <button id="btnResetDemo" type="button" class="btn btn-ghost">예시 초기화</button>
+            </div>
+          </div>
+
+          <!-- New Room Form -->
+          <div id="newRoomForm" class="new-room-grid" hidden>
+            <input id="newRoomTopic" type="text" class="input span-5" placeholder="주제 (예: 이번 분기 핵심 목표 3가지 확정)" maxlength="140" />
+            <input id="newRoomSlug" type="text" class="input span-2 mono" placeholder="slug (예: q1-goals)" maxlength="48" />
+            <input id="newRoomContext" type="text" class="input span-3" placeholder="배경/제약 (민감정보 제외)" maxlength="240" />
+            <button id="btnCreateRoom" type="button" class="btn btn-primary span-2">방 만들기</button>
+          </div>
+
+          <div class="room-meta">
+            <strong id="metaTopic"></strong>
+            <span id="metaContext" class="muted"></span>
+            <span id="metaExported" class="mono muted"></span>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <!-- Append-only Timeline -->
+          <div class="panel-card timeline-card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">발언 타임라인</h2>
+                <p class="card-desc">Append-Only 규칙 — 기존 발언 수정·삭제 불가, 새 파일/행만 추가</p>
+              </div>
+              <div class="filter-row">
+                <select id="filterSender" class="input input-sm" aria-label="발언자 필터"></select>
+                <select id="filterRound" class="input input-sm" aria-label="라운드 필터">
+                  <option value="all">전체 라운드</option>
+                  <option value="1">R1 독립 가설</option>
+                  <option value="2">R2 교차 반박</option>
+                  <option value="3">R3 합의 도출</option>
+                </select>
+              </div>
+            </div>
+            <div id="timeline" class="timeline-list"></div>
+          </div>
+
+          <!-- Sidebar Composer + Decide -->
+          <div class="side-stack">
+            <div class="panel-card">
+              <div class="card-head compact">
+                <h2 class="card-title">발언 추가</h2>
+                <span id="nextFilePreview" class="mono small muted"></span>
+              </div>
+              <div class="form-stack">
+                <div class="grid-2">
+                  <div>
+                    <label for="msgSender" class="meta-label">발언자</label>
+                    <select id="msgSender" class="input w-full"></select>
+                  </div>
+                  <div>
+                    <label for="msgRound" class="meta-label">라운드</label>
+                    <select id="msgRound" class="input w-full">
+                      <option value="1">R1 · 독립 가설</option>
+                      <option value="2">R2 · 교차 반박</option>
+                      <option value="3">R3 · 최종 합의</option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label for="msgStance" class="meta-label">입장 태그</label>
+                  <select id="msgStance" class="input w-full">
+                    <option value="가설">가설</option>
+                    <option value="근거">근거</option>
+                    <option value="반론">반론</option>
+                    <option value="맥락">맥락</option>
+                    <option value="합의">합의</option>
+                    <option value="실행">실행</option>
+                    <option value="질문">질문</option>
+                    <option value="메모">메모</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="msgBody" class="meta-label">발언 내용</label>
+                  <textarea id="msgBody" rows="4" class="input w-full" placeholder="핵심 근거 또는 반론을 입력하세요..."></textarea>
+                </div>
+                <button id="btnAppendMsg" type="button" class="btn btn-primary w-full">로그에 추가 (불변)</button>
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <div class="card-head compact">
+                <h2 class="card-title">결론 확정</h2>
+                <span id="decideLockLabel" class="mono small muted">미확정</span>
+              </div>
+              <div class="form-stack">
+                <textarea id="decideConclusion" rows="3" class="input w-full" placeholder="최종 합의된 결론을 1~3줄로 정리하세요."></textarea>
+                <input id="decideActionHabiseo" type="text" class="input w-full" placeholder="하비서 실행 항목 (예: 일정 등록 · 알림 설정)" />
+                <input id="decideActionMuse" type="text" class="input w-full" placeholder="메타 뮤즈 항목 (예: 가격 · 후기 비교)" />
+                <button id="btnDecide" type="button" class="btn btn-secondary w-full">확정 + 결론/티켓/메일 생성</button>
+                <p class="small muted">확정 시 <code class="mono">exported_at</code>이 기록되어 중복 발송을 막습니다.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: FREE AI BRIDGE -->
+      <section id="panel-bridge" class="tab-panel" role="tabpanel" hidden>
+        <div class="panel-card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">추가 과금 0원 · 무료 웹 AI &amp; 에이전트 브리지</h2>
+              <p class="card-desc">GPT 무료 · Claude 무료 웹 · Grok 무료 · 하비서(피클) · 메타 뮤즈용 압축 프롬프트를 복사하고 답변을 바로 토론방에 추가합니다.</p>
+            </div>
+            <div class="filter-row">
+              <select id="bridgeTarget" class="input" aria-label="대상 AI">
+                <option value="gpt">GPT 무료 웹 (실행 설계)</option>
+                <option value="grok">Grok 무료 웹 (Devil's Advocate)</option>
+                <option value="claude">Claude 무료 웹 (비평·검증)</option>
+                <option value="habiseo">하비서 / 피클 (맥락·실행)</option>
+                <option value="muse">메타 뮤즈 (비교·탐색)</option>
+              </select>
+              <select id="bridgeRound" class="input" aria-label="라운드 선택">
+                <option value="1">R1 독립</option>
+                <option value="2" selected>R2 반박</option>
+                <option value="3">R3 합의</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="two-col equal">
+            <div class="form-stack">
+              <div class="row-between">
+                <span class="meta-label">생성된 프롬프트</span>
+                <button id="btnCopyPrompt" type="button" class="btn btn-primary btn-sm">프롬프트 복사</button>
+              </div>
+              <pre id="bridgePromptOut" class="code-box tall"></pre>
+            </div>
+            <div class="form-stack">
+              <div class="row-between">
+                <span class="meta-label">답변 붙여넣기</span>
+                <span id="bridgeFilePreview" class="mono small muted"></span>
+              </div>
+              <textarea id="bridgeReply" rows="12" class="input w-full" placeholder="외부 AI 또는 에이전트에서 받은 답변을 그대로 붙여넣으세요..."></textarea>
+              <div class="row-between">
+                <select id="bridgeStance" class="input">
+                  <option value="반론">stance: 반론</option>
+                  <option value="가설">stance: 가설</option>
+                  <option value="근거">stance: 근거</option>
+                  <option value="맥락">stance: 맥락</option>
+                  <option value="실행">stance: 실행</option>
+                  <option value="합의">stance: 합의</option>
+                </select>
+                <button id="btnAppendBridge" type="button" class="btn btn-primary">토론방에 Append 저장</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: DRIVE & ACTION QUEUE -->
+      <section id="panel-export" class="tab-panel" role="tabpanel" hidden>
+        <div class="two-col">
+          <div class="panel-card">
+            <div class="card-head compact">
+              <h2 class="card-title">Google Drive `ai-hub/` 구조</h2>
+              <button id="btnDownloadMd" type="button" class="btn btn-primary btn-sm">방 .md 다운로드</button>
+            </div>
+            <p class="small muted mb-2">원본 <code class="mono">README.md</code>와 <code class="mono">00_context/</code> 하비서 영역은 그대로 유지하며, 메시지는 <code class="mono">msgs/</code>에 개별 파일로만 쌓습니다.</p>
+            <pre id="driveTreeOut" class="code-box"></pre>
+          </div>
+
+          <div class="side-stack">
+            <div class="panel-card">
+              <div class="card-head compact">
+                <h2 class="card-title">99_actions/ 실행 큐</h2>
+                <span id="ticketStats" class="mono small muted"></span>
+              </div>
+              <div class="add-ticket-row">
+                <select id="newTicketAssignee" class="input">
+                  <option value="habiseo">habiseo</option>
+                  <option value="muse">muse</option>
+                  <option value="calendar">calendar</option>
+                  <option value="gmail">gmail</option>
+                  <option value="user">user</option>
+                </select>
+                <input id="newTicketTitle" type="text" class="input grow" placeholder="새 실행 티켓 제목..." />
+                <button id="btnAddTicket" type="button" class="btn btn-secondary">추가</button>
+              </div>
+              <div id="ticketList" class="ticket-list"></div>
+            </div>
+
+            <div class="panel-card">
+              <div class="card-head compact">
+                <h2 class="card-title">[하비서] Gmail 발송 템플릿</h2>
+                <button id="btnCopyGmail" type="button" class="btn btn-primary btn-sm">본문 복사</button>
+              </div>
+              <pre id="gmailDigestOut" class="code-box"></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: SUPABASE REALTIME & SETUP -->
+      <section id="panel-sync" class="tab-panel" role="tabpanel" hidden>
+        <div class="two-col">
+          <div class="side-stack">
+            <div class="panel-card">
+              <div class="card-head compact">
+                <h2 class="card-title">Supabase 실시간 동기화 (선택)</h2>
+                <span id="sbBadge" class="status-tag">미연결</span>
+              </div>
+              <p class="small muted">연결하면 PC·모바일에서 새 발언이 실시간 반영됩니다. <strong>Anon/Publishable 키만</strong> 입력하고, <code class="mono">service_role</code> 키는 절대 입력하지 마세요.</p>
+              <div class="form-stack mt-2">
+                <input id="sbUrl" type="url" class="input w-full mono" placeholder="https://xxxxxxxxxxxx.supabase.co" autocomplete="off" />
+                <input id="sbAnonKey" type="password" class="input w-full mono" placeholder="Supabase Anon / Publishable Key" autocomplete="off" />
+                <div class="btn-row">
+                  <button id="btnSbConnect" type="button" class="btn btn-primary">저장 &amp; 연결 확인</button>
+                  <button id="btnSbClear" type="button" class="btn btn-ghost">연결 해제</button>
+                </div>
+                <div id="sbAuthBox" class="auth-box" hidden>
+                  <p class="small muted">RLS 보안을 위해 로그인된 본인 계정만 DB를 읽고 씁니다.</p>
+                  <div class="add-ticket-row mt-2">
+                    <input id="sbEmail" type="email" class="input grow" placeholder="본인 이메일 (매직링크 로그인)" />
+                    <button id="btnSbLogin" type="button" class="btn btn-secondary">로그인 메일</button>
+                  </div>
+                  <div id="sbSessionInfo" class="small muted mt-2"></div>
+                </div>
+                <div id="sbStatusMsg" class="small muted"></div>
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <div class="card-head compact">
+                <h2 class="card-title">Antigravity `/swarm` 시작 프롬프트</h2>
+                <button id="btnCopySwarm" type="button" class="btn btn-primary btn-sm">복사</button>
+              </div>
+              <pre id="swarmPromptOut" class="code-box"></pre>
+            </div>
+
+            <div class="panel-card">
+              <h2 class="card-title mb-2">장기 0원 운영 팁</h2>
+              <ul class="bullet-list small muted">
+                <li><strong>영구 보관:</strong> Drive 원본·GitHub Pages·Supabase 무료 티어는 AI Pro 구독 만료와 무관하게 유지됩니다.</li>
+                <li><strong>Pro 종료 후 전환:</strong> Antigravity 무료 티어(Helium·Hydrogen) + 본 페이지의 <strong>무료 AI 브리지</strong>(Claude/GPT/Grok 웹)로 동일하게 운영됩니다.</li>
+                <li><strong>스팸 방지:</strong> 하비서 수신 Gmail에서 발신자 스팸 예외 필터를 설정해 두면 5분 우체통이 안정적으로 동작합니다.</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <div class="card-head compact">
+              <div>
+                <h2 class="card-title">supabase/001_schema_rls_realtime.sql</h2>
+                <p class="card-desc">rooms · messages (수정/삭제 차단 트리거) · actions · RLS · Realtime</p>
+              </div>
+              <button id="btnCopySql" type="button" class="btn btn-primary btn-sm">SQL 복사</button>
+            </div>
+            <pre id="sqlCodeOut" class="code-box very-tall"></pre>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>ai-hub · Append-Only Multi-AI Workspace · Zero Hardcoded Secrets</span>
+      <span><a href="README.md" target="_blank" rel="noopener">README</a> · <a href="supabase/001_schema_rls_realtime.sql" target="_blank" rel="noopener">SQL 스키마</a></span>
+    </footer>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>
