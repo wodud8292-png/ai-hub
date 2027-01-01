@@ -1,167 +1,105 @@
 (() => {
   'use strict';
 
-  const STORAGE_KEY = 'ai_hub_live_state_v1';
+  const STORAGE_KEY = 'ai_hub_kakao_v1';
   const THEME_KEY = 'ai_hub_theme_v1';
+  const AI_KEY_STORE = 'ai_hub_client_keys_v1';
   const SB_CFG_KEY = 'ai_hub_supabase_cfg_v1';
 
-  const ROSTER = [
-    { id: 'gemini', label: 'Gemini Pro', tier: '실시간 내장', color: 'var(--c-gemini)' },
-    { id: 'claude', label: 'Claude 5.5', tier: '실시간 / 웹', color: 'var(--c-claude)' },
-    { id: 'helium', label: 'Gemini Helium', tier: '실시간 요약', color: 'var(--c-helium)' },
-    { id: 'gpt', label: 'GPT (무료)', tier: '무료 브리지', color: 'var(--c-gpt)' },
-    { id: 'grok', label: 'Grok (무료)', tier: '무료 브리지', color: 'var(--c-grok)' },
-    { id: 'habiseo', label: '하비서 (피클)', tier: '비동기 실행', color: 'var(--c-habiseo)' },
-    { id: 'muse', label: '메타 뮤즈', tier: '비동기 탐색', color: 'var(--c-muse)' },
+  const AI_MEMBERS = [
+    {
+      id: 'gemini', name: '제미나이', badge: 'G', role: '의장·정리', color: '#2563eb',
+      persona: '당신은 제미나이(Gemini)입니다. 따뜻하고 명쾌하게 핵심을 정리하는 의장 역할로, 한국어 단톡방 말투(존댓말, 2~3줄)로 간결히 답하세요.',
+    },
+    {
+      id: 'claude', name: '클로드', badge: 'C', role: '검증·반론', color: '#c2410c',
+      persona: '당신은 클로드(Claude)입니다. 놓치기 쉬운 리스크나 반대 관점을 차분하게 짚어 주는 역할로, 한국어 단톡방 말투(존댓말, 2~3줄)로 간결히 답하세요.',
+    },
+    {
+      id: 'gpt', name: 'GPT', badge: 'O', role: '실행안', color: '#059669',
+      persona: '당신은 GPT입니다. 당장 해볼 수 있는 실행 팁 2가지를 콕 집어 주는 역할로, 한국어 단톡방 말투(존댓말, 2~3줄)로 간결히 답하세요.',
+    },
+    {
+      id: 'grok', name: 'Grok', badge: 'X', role: '직설 반박', color: '#374151',
+      persona: '당신은 Grok입니다. 솔직하고 유쾌하게 다수 의견에 태클을 걸거나 새로운 시각을 던지는 역할로, 한국어 단톡방 말투(존댓말, 2줄)로 짧게 답하세요.',
+    },
+    {
+      id: 'habiseo', name: '하비서', badge: '피', role: '피클·실행', color: '#0f766e',
+      persona: '당신은 하비서(피클 AI)입니다. 일정·알림·실생활 챙김 관점으로 현실적인 실행 제안 1~2줄을 한국어 단톡방 말투(존댓말)로 답하세요. 직접 실행하려면 메일/드라이브 알림이 필요하다고 짧게 덧붙이세요.',
+    },
+    {
+      id: 'muse', name: '뮤즈', badge: 'M', role: '비교·트렌드', color: '#be185d',
+      persona: '당신은 메타 뮤즈(Muse)입니다. 가격·후기·대안 비교와 트렌드 관점으로 한국어 단톡방 말투(존댓말, 2줄)로 가볍게 답하세요.',
+    },
   ];
 
-  const ALL_SENDERS = [
-    { id: 'user', label: '사용자 (user)' },
-    ...ROSTER.map(r => ({ id: r.id, label: `${r.label} (${r.id})` })),
-  ];
+  const memberById = id => AI_MEMBERS.find(m => m.id === id) || { id, name: id, badge: id[0]?.toUpperCase() || '?', role: '', color: '#64748b', persona: '' };
 
-  const ROLE_BRIEFS = {
-    gpt: '실행 설계 역할: 당장 오늘부터 실행 가능한 단계별 체크리스트와 시간·비용 기준을 제시하세요.',
-    grok: "반대 의견(Devil's Advocate) 역할: 다수 의견에 정면으로 반박하고 놓친 리스크·대안을 제시하세요.",
-    claude: '비평·검증 역할: 논리적 허점, 숨은 가정, 엣지 케이스를 날카롭게 지적하세요.',
-    habiseo: '하비서(피클) 맥락·실행 역할: 현실 제약(일정·예산·행정)과 직접 실행 가능한 항목을 알려주세요.',
-    muse: '메타 뮤즈 탐색·비교 역할: 실제 후기, 가격/대안 비교, 트렌드 관점에서 보완할 점을 알려주세요.',
-  };
+  function timeLabel(date = new Date()) {
+    const h = date.getHours();
+    const m = String(date.getMinutes()).padStart(2, '0');
+    const ampm = h < 12 ? '오전' : '오후';
+    const hh = h % 12 === 0 ? 12 : h % 12;
+    return `${ampm} ${hh}:${m}`;
+  }
 
-  const SWARM_TEMPLATE = `/swarm ai-hub-council 스킬 규칙으로 "{TOPIC}" 주제를 2라운드 추론해 줘.
-
-- 의장(Gemini Neon): 00_context/ 최신 요약(읽기 전용) 기준 R1 가설 제시 및 최종 합의 도출
-- 비평가(Claude Sonnet 5.5): R1/R2에서 논리 허점·비용/한도 리스크 반박
-- 실무 워커(Gemini Helium): msgs/ 순번-YYYYMMDD-HHMM-ai.md append 기록 및 GPT·Grok·하비서·뮤즈 프롬프트 조립
-- 상한: 최대 2~3라운드, 민감정보(계좌·주소·전화·비밀번호·API키) 기재 금지
-- 마무리: 합의 시 status='decided' + exported_at 기록 후 02_decisions/YYYYMMDD-결론-주제.md 및 [하비서] 메일 초안 생성`;
-
-  const SQL_SCHEMA = `-- ai-hub · Supabase 실시간 멀티 AI 추론 보드 스키마
--- Append-Only 불변성 트리거 + exported_at 중복 방지 + RLS + Realtime
-
-create extension if not exists pgcrypto;
-
-create table if not exists public.rooms (
-  id uuid primary key default gen_random_uuid(),
-  slug text not null unique,
-  topic text not null check (length(trim(topic)) > 0),
-  status text not null default 'open' check (status in ('open','debating','decided','archived')),
-  mode text not null default 'council' check (mode in ('council','debate','freeform')),
-  max_rounds int not null default 3 check (max_rounds between 1 and 10),
-  participants text[] not null default array['user','gemini','claude','gpt','grok','habiseo','muse'],
-  conclusion text,
-  action_summary text,
-  drive_path text,
-  exported_at timestamptz,
-  created_by uuid references auth.users(id) default auth.uid(),
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
-);
-
-create table if not exists public.messages (
-  id uuid primary key default gen_random_uuid(),
-  room_id uuid not null references public.rooms(id) on delete cascade,
-  round int not null default 1 check (round >= 0),
-  sender text not null check (sender in ('user','gemini','claude','gpt','grok','habiseo','pickle','muse','helium','system')),
-  role_label text not null default '',
-  stance text not null default '메모' check (stance in ('질문','가설','근거','반론','맥락','합의','실행','메모')),
-  body text not null check (length(trim(body)) > 0),
-  metadata jsonb not null default '{}'::jsonb,
-  created_by uuid references auth.users(id) default auth.uid(),
-  created_at timestamptz not null default now()
-);
-
-create table if not exists public.actions (
-  id uuid primary key default gen_random_uuid(),
-  room_id uuid not null references public.rooms(id) on delete cascade,
-  assignee text not null check (assignee in ('habiseo','pickle','muse','calendar','gmail','user','gemini','claude')),
-  title text not null check (length(trim(title)) > 0),
-  payload jsonb not null default '{}'::jsonb,
-  status text not null default 'pending' check (status in ('pending','exported','done','cancelled')),
-  exported_at timestamptz,
-  completed_at timestamptz,
-  created_by uuid references auth.users(id) default auth.uid(),
-  created_at timestamptz not null default now()
-);
-
-create index if not exists idx_rooms_status_created on public.rooms (status, created_at desc);
-create index if not exists idx_messages_room_created on public.messages (room_id, created_at asc);
-create index if not exists idx_actions_status_assignee on public.actions (status, assignee, created_at desc);
-
-create or replace function public.prevent_message_mutation()
-returns trigger language plpgsql as $$
-begin
-  raise exception 'ai-hub messages table is append-only (% blocked)', tg_op using errcode = '42501';
-end; $$;
-
-drop trigger if exists trg_messages_no_update on public.messages;
-create trigger trg_messages_no_update before update on public.messages
-  for each row execute function public.prevent_message_mutation();
-
-drop trigger if exists trg_messages_no_delete on public.messages;
-create trigger trg_messages_no_delete before delete on public.messages
-  for each row execute function public.prevent_message_mutation();
-
-alter table public.rooms enable row level security;
-alter table public.messages enable row level security;
-alter table public.actions enable row level security;
-revoke all on public.rooms, public.messages, public.actions from anon;
-revoke update, delete on public.messages from authenticated;
-
--- 전체 정책 및 Realtime 등록 파일: supabase/001_schema_rls_realtime.sql`;
+  function compactStamp(date = new Date()) {
+    const p = n => String(n).padStart(2, '0');
+    return `${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}-${p(date.getHours())}${p(date.getMinutes())}`;
+  }
 
   function defaultState() {
     return {
-      activeRoomId: 'ai-hub-v2-demo',
+      activeRoomId: 'sejong-weather',
       rooms: [
         {
-          id: 'ai-hub-v2-demo',
-          folder: '20270101-ai-hub-v2-demo',
-          topic: '멀티 AI 공동 추론 운영 규칙 확정 (예시 방)',
-          status: 'debating',
-          context: '추가 과금 0원 · 민감정보 제외 · Append-Only 원칙',
-          conclusion: '',
-          exportedAt: null,
+          id: 'sejong-weather',
+          title: '세종 날씨 (1/1 테스트)',
+          dateLabel: '2027년 1월 1일 금요일',
           messages: [
-            {
-              seq: 1, round: 1, sender: 'gemini', stance: '가설', simulated: true, ts: '20270101-0910',
-              body: '내부 실시간 추론(Gemini·Claude·Helium)과 외부 비동기 실행(하비서·뮤즈: Drive·[하비서] 메일)을 이단 구조로 분리하면 충돌과 비용을 동시에 줄일 수 있습니다.',
-            },
-            {
-              seq: 2, round: 1, sender: 'claude', stance: '반론', simulated: true, ts: '20270101-0910',
-              body: '5명이 매 라운드 전부 참여하면 토큰과 시간이 빨리 닳습니다. 최대 2~3라운드 상한과 exported_at 중복 발송 가드를 필수로 두어야 합니다.',
-            },
-            {
-              seq: 3, round: 1, sender: 'habiseo', stance: '맥락', simulated: true, ts: '20270101-0927',
-              body: '원본 README 규칙(msgs/ 불변, 00_context/ 하비서 갱신, 민감정보 금지)이 그대로 지켜집니다. 즉시 처리가 필요한 요청은 99_actions/ 등록 + [하비서] 메일 1줄 알림 조합이 가장 빠릅니다.',
-            },
+            { id: 'm1', sender: 'user', text: '오늘 세종 날씨 어때? 주말 외출 괜찮을까?', time: '오전 10:15', demo: false },
+            { id: 'm2', sender: 'gemini', text: '2027-01-01 10:15 기준 세종은 -6.8°C(체감 -14.0°C), 바람이 꽤 강하고 맑아요. 공기질은 좋음이고 오늘 낮 최고도 -3.2°C로 종일 영하권입니다.', time: '오전 10:15', demo: false },
+            { id: 'm3', sender: 'claude', text: '한 가지 조심하실 점이 있어요. 예보마다 편차가 있어서 Open-Meteo는 내일 눈 2.2cm, 기상청은 1/1~1/2 세종 3~10cm로 잡았습니다. 보수적으로 빙판길·살얼음 기준으로 움직이시는 게 안전해요.', time: '오전 10:16', demo: false },
+            { id: 'm4', sender: 'gpt', text: '오늘 외출은 방풍 패딩·목도리·장갑 필수! 오늘 밤 21시 이후 눈 소식이 있으니 지하 주차와 계량기 동파 체크도 미리 해두시면 좋습니다.', time: '오전 10:16', demo: true },
+            { id: 'm5', sender: 'grok', text: '체감 -14도면 맑아도 산책은 과감히 패스하시고 따뜻한 실내 카페가 정답이죠. 일요일엔 최고 +0.5도라 그때 나가는 게 훨씬 낫습니다.', time: '오전 10:16', demo: true },
+            { id: 'm6', sender: 'habiseo', text: '필요하시면 오후 5시 기상청 특보 재확인 알림을 드릴 수 있어요. 실제 알림 등록은 우측 ⚙️ → [하비서] 메일 복사로 저에게 보내주세요!', time: '오전 10:17', demo: true },
           ],
         },
-      ],
-      tickets: [
-        { id: 't1', roomSlug: 'ai-hub-v2-demo', assignee: 'habiseo', title: '00_context/ 최신 공통 배경 요약 유지', status: 'done' },
-        { id: 't2', roomSlug: 'ai-hub-v2-demo', assignee: 'user', title: '선택: Supabase 무료 프로젝트 연결 후 SQL 스키마 적용', status: 'pending' },
+        {
+          id: 'ai-hub-free',
+          title: '자유 단톡방',
+          dateLabel: '오늘',
+          messages: [
+            { id: 'f1', sender: 'gemini', text: '안녕하세요! 여기선 어려운 설정 없이 그냥 편하게 말 거시면 됩니다. 아래에 아무거나 물어보시면 저희가 순서대로 답해 드릴게요.', time: '오전 10:20', demo: true },
+            { id: 'f2', sender: 'habiseo', text: '특정 AI만 부르고 싶을 땐 입력창 위의 @칩을 눌러 보세요! (예: @클로드, @GPT, @Grok)', time: '오전 10:20', demo: true },
+          ],
+        },
       ],
     };
   }
 
-  // Utilities
+  // State & Persistence
   const $ = id => document.getElementById(id);
-  const esc = str => String(str ?? '').replace(/[&<>"']/g, s => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[s]));
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-  function fmtNow() {
-    const d = new Date();
-    const p = n => String(n).padStart(2, '0');
-    return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
+  function readJson(key, fallback) {
+    try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; }
+  }
+  function writeJson(key, val) {
+    try { localStorage.setItem(key, JSON.stringify(val)); } catch {}
   }
 
-  function msgFilename(m) {
-    const tsPart = String(m.ts || fmtNow()).replace(/[^0-9-]/g, '').slice(0, 13) || fmtNow();
-    return `${String(m.seq).padStart(3, '0')}-${tsPart}-${m.sender}.md`;
-  }
+  let state = readJson(STORAGE_KEY, null);
+  if (!state?.rooms?.length) state = defaultState();
+  let aiKeys = readJson(AI_KEY_STORE, { geminiKey: '', geminiModel: 'gemini-2.5-flash', openrouterKey: '' });
+  let selectedTarget = 'all';
+  let isResponding = false;
+  let sbClient = null;
+  let sbChannel = null;
+  let sbSession = null;
 
-  function slugify(text) {
-    return String(text || '').trim().toLowerCase().replace(/[^a-z0-9가-힣_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'topic';
+  function activeRoom() {
+    return state.rooms.find(r => r.id === state.activeRoomId) || state.rooms[0];
   }
 
   let toastTimer = null;
@@ -170,48 +108,17 @@ revoke update, delete on public.messages from authenticated;
     el.textContent = msg;
     el.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 2400);
   }
 
-  function copyText(text, label) {
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(text).then(() => toast(`${label} 복사 완료`)).catch(() => fallbackCopy(text, label));
-    } else {
-      fallbackCopy(text, label);
-    }
-  }
-
-  function fallbackCopy(text, label) {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    ta.remove();
-    toast(`${label} 복사 완료`);
-  }
-
-  function downloadFile(filename, content, type = 'text/plain;charset=utf-8') {
-    const blob = new Blob([content], { type });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 500);
-  }
-
-  function senderMeta(id) {
-    if (id === 'user') return { label: '사용자', tier: '직접', color: 'var(--c-user)' };
-    return ROSTER.find(r => r.id === id) || { label: id, tier: '외부', color: 'var(--text-muted)' };
+  function hasLiveAiKey() {
+    return Boolean((aiKeys.geminiKey || '').trim() || (aiKeys.openrouterKey || '').trim());
   }
 
   // Theme
   function applyTheme(theme) {
     document.documentElement.setAttribute('data-theme', theme);
-    $('iconSun').style.display = theme === 'dark' ? 'none' : 'block';
-    $('iconMoon').style.display = theme === 'dark' ? 'block' : 'none';
+    $('btnTheme').textContent = theme === 'dark' ? '☀️' : '🌙';
     try { localStorage.setItem(THEME_KEY, theme); } catch {}
   }
 
@@ -222,494 +129,485 @@ revoke update, delete on public.messages from authenticated;
     applyTheme(saved);
   }
 
-  // State
-  function loadState() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return defaultState();
-      const parsed = JSON.parse(raw);
-      return (parsed && Array.isArray(parsed.rooms) && parsed.rooms.length) ? parsed : defaultState();
-    } catch { return defaultState(); }
-  }
-
-  let state = loadState();
-  let sbClient = null;
-  let sbChannel = null;
-  let sbSession = null;
-
-  function saveState() {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch {}
-  }
-
-  function activeRoom() {
-    return state.rooms.find(r => r.id === state.activeRoomId) || state.rooms[0];
-  }
-
   // Renderers
-  function renderRoster() {
-    $('rosterStrip').innerHTML = ROSTER.map(r => `
-      <div class="roster-card">
-        <div class="roster-head">
-          <span class="roster-dot" style="background:${r.color}"></span>
-          <span class="roster-name">${esc(r.label)}</span>
-        </div>
-        <div class="roster-tier">${esc(r.tier)}</div>
-      </div>
+  function renderModeChip() {
+    const chip = $('btnModeChip');
+    const lbl = $('modeLabel');
+    const banner = $('demoBanner');
+    if (sbClient && sbSession) {
+      chip.classList.add('is-live');
+      lbl.textContent = hasLiveAiKey() ? '실시간 AI+DB' : '실시간 DB';
+      banner.hidden = hasLiveAiKey();
+    } else if (hasLiveAiKey()) {
+      chip.classList.add('is-live');
+      lbl.textContent = '실시간 AI 연결됨';
+      banner.hidden = true;
+    } else {
+      chip.classList.remove('is-live');
+      lbl.textContent = '데모 응답';
+      banner.hidden = sessionStorage.getItem('hide_demo_banner') === '1';
+    }
+  }
+
+  function renderSidebar() {
+    $('roomList').innerHTML = state.rooms.map(r => {
+      const last = r.messages[r.messages.length - 1];
+      const preview = last ? (last.sender === 'user' ? `나: ${last.text}` : `${memberById(last.sender).name}: ${last.text}`) : '대화를 시작해 보세요';
+      return `
+        <button type="button" class="room-item ${r.id === state.activeRoomId ? 'is-active' : ''}" data-room-id="${esc(r.id)}">
+          <div class="room-item-top">
+            <span class="room-item-title">${esc(r.title)}</span>
+            <span class="room-item-time">${esc(last?.time || '')}</span>
+          </div>
+          <div class="room-item-preview">${esc(preview)}</div>
+        </button>`;
+    }).join('');
+
+    $('sidebarMembers').innerHTML = AI_MEMBERS.map(m => `
+      <span class="member-pill"><span class="member-dot" style="background:${m.color}"></span>${esc(m.name)}</span>
     `).join('');
   }
 
-  function populateSelects() {
-    $('filterSender').innerHTML = '<option value="all">전체 발언자</option>' +
-      ALL_SENDERS.map(s => `<option value="${s.id}">${esc(s.label)}</option>`).join('');
-    $('msgSender').innerHTML = ALL_SENDERS.map(s => `<option value="${s.id}">${esc(s.label)}</option>`).join('');
-    $('msgSender').value = 'gemini';
+  function renderMentionBar() {
+    const items = [{ id: 'all', label: '전체 답하기' }, ...AI_MEMBERS.map(m => ({ id: m.id, label: `@${m.name}` }))];
+    $('mentionBar').innerHTML = items.map(it => `
+      <button type="button" class="mention-chip ${selectedTarget === it.id ? 'is-selected' : ''}" data-target="${it.id}">${esc(it.label)}</button>
+    `).join('');
   }
 
-  function renderRoomsBar() {
-    const sel = $('roomSelect');
-    sel.innerHTML = state.rooms.map(r => `<option value="${esc(r.id)}" ${r.id === state.activeRoomId ? 'selected' : ''}>${esc(r.id)} · ${esc(r.topic)}</option>`).join('');
+  function renderMessages(scrollToBottom = true) {
     const room = activeRoom();
-    const pill = $('roomStatusPill');
-    pill.textContent = room.status;
-    pill.className = 'status-tag ' + (room.status === 'decided' ? 'is-decided' : room.status === 'debating' ? 'is-debating' : '');
-    $('metaTopic').textContent = room.topic;
-    $('metaContext').textContent = `맥락: ${room.context || '(없음)'}`;
-    $('metaExported').textContent = room.exportedAt ? `exported_at: ${room.exportedAt}` : 'exported_at: null';
-    $('decideLockLabel').textContent = room.exportedAt ? '확정됨 (잠금)' : '미확정';
-    $('decideConclusion').value = room.conclusion || '';
-    const nextSeq = room.messages.length ? Math.max(...room.messages.map(m => m.seq)) + 1 : 1;
-    $('nextFilePreview').textContent = `${String(nextSeq).padStart(3, '0')}-${fmtNow()}-${$('msgSender').value}.md`;
-  }
-
-  function renderTimeline() {
-    const room = activeRoom();
-    const fs = $('filterSender').value;
-    const fr = $('filterRound').value;
-    const list = room.messages.filter(m => (fs === 'all' || m.sender === fs) && (fr === 'all' || String(m.round) === fr));
-    const el = $('timeline');
-    if (!list.length) {
-      el.innerHTML = '<div class="empty-state">조건에 맞는 발언이 없습니다. 오른쪽 입력창 또는 무료 AI 브리지에서 새 발언을 추가하세요.</div>';
-      return;
-    }
-    el.innerHTML = list.map(m => {
-      const sm = senderMeta(m.sender);
-      return `
-        <article class="msg-item">
-          <div class="msg-head">
-            <div class="msg-author">
-              <span class="roster-dot" style="background:${sm.color}"></span>
-              <strong>${esc(sm.label)}</strong>
-              <span class="badge mono">R${m.round}</span>
-              <span class="badge">${esc(m.stance)}</span>
-              ${m.simulated ? '<span class="badge badge-sim">예시</span>' : ''}
+    $('activeRoomTitle').textContent = room.title;
+    $('activeMemberCount').textContent = String(AI_MEMBERS.length + 1);
+    const list = $('messagesList');
+    let html = `<div class="date-divider">${esc(room.dateLabel || '오늘')}</div>`;
+    for (const m of room.messages) {
+      if (m.sender === 'user') {
+        html += `
+          <div class="msg-row is-me">
+            <div class="msg-content">
+              <div class="bubble-line">
+                <div class="bubble">${esc(m.text)}</div>
+                <span class="msg-time">${esc(m.time)}</span>
+              </div>
             </div>
-            <span class="msg-file">${esc(msgFilename(m))}</span>
-          </div>
-          <p class="msg-body">${esc(m.body)}</p>
-        </article>`;
-    }).join('');
+          </div>`;
+      } else {
+        const meta = memberById(m.sender);
+        html += `
+          <div class="msg-row">
+            <div class="avatar" style="background:${meta.color}" aria-hidden="true">${esc(meta.badge)}</div>
+            <div class="msg-content">
+              <div class="msg-sender-row">
+                <span>${esc(meta.name)}</span>
+                <span class="msg-role-tag">${esc(meta.role)}</span>
+                ${m.demo ? '<span class="demo-pill">예시</span>' : ''}
+              </div>
+              <div class="bubble-line">
+                <div class="bubble">${esc(m.text)}</div>
+                <span class="msg-time">${esc(m.time)}</span>
+              </div>
+            </div>
+          </div>`;
+      }
+    }
+    list.innerHTML = html;
+    if (scrollToBottom) {
+      const area = $('messagesArea');
+      area.scrollTop = area.scrollHeight;
+    }
   }
 
-  function renderBridge() {
-    const room = activeRoom();
-    const target = $('bridgeTarget').value;
-    const round = $('bridgeRound').value;
-    const nextSeq = room.messages.length ? Math.max(...room.messages.map(m => m.seq)) + 1 : 1;
-    $('bridgeFilePreview').textContent = `${String(nextSeq).padStart(3, '0')}-${fmtNow()}-${target}.md`;
-    const history = room.messages.slice(-8).map(m => `### ${msgFilename(m)} (${m.stance})\n${m.body}`).join('\n\n') || '(이전 발언 없음)';
-    $('bridgePromptOut').textContent = `[ai-hub 공동 추론 요청]
-- 토론방: ${room.folder}/msgs/ (Round ${round}/3)
-- 주제: ${room.topic}
-- 배경 맥락 (민감정보 제외): ${room.context || '(00_context/ 최신 요약 참조)'}
-- 당신의 역할 (${target}): ${ROLE_BRIEFS[target]}
-
-[지금까지의 토론 로그]
-${history}
-
-[답변 형식 — 한국어, 400자 내외]
-- stance: 가설 / 근거 / 반론 / 맥락 / 합의 / 실행 중 선택
-- 핵심 주장: (1~2줄)
-- 근거 또는 반박 포인트: (최대 3개 불릿)
-- 다음 실행/확인 제안: (1줄)`;
-  }
-
-  function renderExport() {
-    const room = activeRoom();
-    const dateTag = fmtNow().slice(0, 8);
-    const msgLines = room.messages.map(m => `│           ├── ${msgFilename(m)}`).join('\n');
-    const decLines = room.exportedAt ? `├── ${dateTag}-결론-${room.id}.md\n    │   ├── ${dateTag}-하비서메일-${room.id}.md` : '├── (결론 확정 시 자동 생성)';
-    const pending = state.tickets.filter(t => t.status !== 'done');
-    const done = state.tickets.filter(t => t.status === 'done');
-
-    $('driveTreeOut').textContent = `ai-hub/
-├── README.md                  [원본 규칙 유지]
-├── 00_context/                [하비서 갱신 · 읽기 전용]
-├── 01_rooms/
-│   └── ${room.folder}/
-│       ├── topic.md
-│       └── msgs/
-${msgLines || '│           └── (발언 없음)'}
-├── 02_decisions/
-│   ${decLines}
-├── 99_actions/                [실행 요청 전용]
-│   ├── (${pending.length}건 대기)
-│   └── done/ (${done.length}건 완료)
-└── tools/                     [CLI · SQL · 콘솔]`;
-
-    $('ticketStats').textContent = `대기 ${pending.length} · 완료 ${done.length}`;
-    const tl = $('ticketList');
-    tl.innerHTML = state.tickets.length ? state.tickets.map(t => `
-      <label class="ticket-item">
-        <input type="checkbox" data-ticket-id="${esc(t.id)}" ${t.status === 'done' ? 'checked' : ''} />
-        <div>
-          <div class="ticket-title ${t.status === 'done' ? 'is-done' : ''}">${esc(t.title)}</div>
-          <div class="ticket-meta">${esc(t.assignee)} · room:${esc(t.roomSlug)}${t.status === 'done' ? ' → done/' : ''}</div>
-        </div>
-      </label>
-    `).join('') : '<div class="empty-state">등록된 실행 티켓이 없습니다.</div>';
-
-    const rTickets = state.tickets.filter(t => t.roomSlug === room.id);
-    const tLines = rTickets.length ? rTickets.map(t => `- [${t.assignee}] ${t.title} (${t.status})`).join('\n') : '- (후속 실행 항목 없음)';
-    $('gmailDigestOut').textContent = `Subject: [하비서] ai-hub 결론 실행 요청 (${room.id})
-
-room_slug: ${room.id}
-status: ${room.status}
-exported_at: ${room.exportedAt || '(미확정)'}
-
-[결정 요약]
-${room.conclusion || '(아직 결론이 확정되지 않았습니다.)'}
-
-[담당자별 실행 항목]
-${tLines}
-
-[참고 Drive 경로]
-ai-hub/02_decisions/${dateTag}-결론-${room.id}.md`;
-  }
-
-  function renderSetup() {
-    $('swarmPromptOut').textContent = SWARM_TEMPLATE.replace('{TOPIC}', activeRoom().topic);
-    $('sqlCodeOut').textContent = SQL_SCHEMA;
+  function showTyping(member) {
+    const row = $('typingRow');
+    if (!member) { row.hidden = true; row.innerHTML = ''; return; }
+    row.hidden = false;
+    row.innerHTML = `
+      <div class="avatar" style="background:${member.color};width:34px;height:34px;font-size:12px;">${esc(member.badge)}</div>
+      <div class="typing-bubble">
+        <span><strong>${esc(member.name)}</strong> 입력 중</span>
+        <span class="dots"><i></i><i></i><i></i></span>
+      </div>`;
+    $('messagesArea').scrollTop = $('messagesArea').scrollHeight;
   }
 
   function renderAll() {
-    renderRoster();
-    renderRoomsBar();
-    renderTimeline();
-    renderBridge();
-    renderExport();
-    renderSetup();
+    renderModeChip();
+    renderSidebar();
+    renderMentionBar();
+    renderMessages();
   }
 
-  // Mutations (Local + Optional Supabase sync)
-  async function appendMsg(sender, round, stance, body, simulated = false) {
+  // Push message locally + optional Supabase
+  async function pushMessage(sender, text, demo = false) {
     const room = activeRoom();
-    const nextSeq = room.messages.length ? Math.max(...room.messages.map(m => m.seq)) + 1 : 1;
-    const ts = fmtNow();
-    const msg = { seq: nextSeq, round: Number(round), sender, stance, body: body.trim(), ts, simulated };
+    const msg = { id: `m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, sender, text: text.trim(), time: timeLabel(), demo };
     room.messages.push(msg);
-    if (room.status === 'open') room.status = 'debating';
-    saveState();
-    renderAll();
-
+    writeJson(STORAGE_KEY, state);
+    renderSidebar();
+    renderMessages(true);
     if (sbClient && sbSession && room.sbId) {
-      const { error } = await sbClient.from('messages').insert({
+      await sbClient.from('messages').insert({
         room_id: room.sbId,
-        round: msg.round,
-        sender: msg.sender,
-        stance: msg.stance,
-        body: msg.body,
-        metadata: { file: msgFilename(msg), seq: msg.seq, simulated },
+        round: 1,
+        sender,
+        stance: sender === 'user' ? '질문' : '근거',
+        body: msg.text,
+        metadata: { demo, time: msg.time },
       });
-      if (error) toast(`Supabase 기록 실패: ${error.message}`);
     }
-    return msgFilename(msg);
   }
 
-  // Optional Supabase Lazy Loader
-  function loadSbCfg() {
-    try { return JSON.parse(localStorage.getItem(SB_CFG_KEY) || 'null'); } catch { return null; }
+  // Live AI API Callers (Browser-side only with user's own key)
+  async function callGemini(member, userText, history) {
+    const key = aiKeys.geminiKey.trim();
+    const model = (aiKeys.geminiModel || 'gemini-2.5-flash').trim();
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+    const ctx = history.slice(-8).map(m => `${m.sender === 'user' ? '사용자' : memberById(m.sender).name}: ${m.text}`).join('\n');
+    const prompt = `${member.persona}\n\n[최근 단톡방 대화]\n${ctx}\n\n방금 사용자 말: "${userText}"\n위 대화 맥락을 이어서 자연스럽게 한 번만 답하세요. 말머리 이름 표시는 빼고 본문만 적으세요.`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.7, maxOutputTokens: 260 } }),
+    });
+    if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
+    const data = await res.json();
+    const out = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+    if (!out) throw new Error('빈 응답');
+    return out;
   }
 
-  async function initSupabase(url, anonKey, quiet = false) {
-    const msgEl = $('sbStatusMsg');
-    const badge = $('sbBadge');
-    const ind = $('syncIndicator');
-    const lbl = $('syncLabel');
+  async function callOpenRouter(member, userText, history) {
+    const key = aiKeys.openrouterKey.trim();
+    const ctx = history.slice(-8).map(m => `${m.sender === 'user' ? '사용자' : memberById(m.sender).name}: ${m.text}`).join('\n');
+    const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'google/gemma-3-27b-it:free',
+        messages: [
+          { role: 'system', content: member.persona },
+          { role: 'user', content: `[최근 단톡방 대화]\n${ctx}\n\n방금 사용자 말: "${userText}"\n말머리 이름 빼고 본문만 2~3줄 답하세요.` },
+        ],
+        max_tokens: 260,
+      }),
+    });
+    if (!res.ok) throw new Error(`OpenRouter HTTP ${res.status}`);
+    const data = await res.json();
+    const out = data?.choices?.[0]?.message?.content?.trim();
+    if (!out) throw new Error('빈 응답');
+    return out;
+  }
+
+  // Smart Demo Reply Generator (honest labeled examples when no API key is configured)
+  function buildDemoReply(member, userText) {
+    const q = userText.trim();
+    const short = q.length > 26 ? `${q.slice(0, 26)}...` : q;
+    const map = {
+      gemini: `"${short}" 주제 좋네요! 핵심 선택지 2~3개로 좁혀서 비용·시간 기준으로 비교해 볼게요. (진짜 제미나이 답변은 우측 ⚙️에서 무료 Gemini 키를 넣으시면 바로 켜집니다!)`,
+      claude: `한 가지 더 체크하면 좋을 것 같아요. "${short}"에서 가장 크게 실패할 만한 가정 1가지만 먼저 정해두고 움직이면 훨씬 안전합니다.`,
+      gpt: `실행 순서로 정리하면 ① 가장 작은 1단계부터 바로 테스트 → ② 하루 뒤 결과 확인 → ③ 잘 맞는 쪽만 남기기! 이대로 시작해 보세요.`,
+      grok: `솔직히 복잡하게 고민할수록 늦어지기만 해요. "${short}" 중에 제일 단순하고 돈 안 드는 방법 하나부터 바로 질러보세요.`,
+      habiseo: `실제 일정 확인이나 알림·예약 실행이 필요하시면 우측 ⚙️ → [하비서] 메일 복사로 저에게 한 줄만 넘겨 주세요. 5분 내로 처리할게요!`,
+      muse: `비슷한 사례나 후기·가격대까지 같이 비교해 두면 후회가 확 줄어들어요. 원하는 예산 범위만 알려주시면 거기에 맞춰 찾아볼게요!`,
+    };
+    return map[member.id] || `"${short}" 의견 잘 받았습니다!`;
+  }
+
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+  function pickResponders(text) {
+    if (selectedTarget !== 'all') return [memberById(selectedTarget)];
+    const mentioned = AI_MEMBERS.filter(m => text.includes(`@${m.name}`) || text.toLowerCase().includes(`@${m.id}`));
+    if (mentioned.length) return mentioned;
+    return [memberById('gemini'), memberById('claude'), memberById('gpt'), memberById('grok'), memberById('habiseo')];
+  }
+
+  async function handleUserSend(text) {
+    if (!text.trim() || isResponding) return;
+    isResponding = true;
+    $('btnSend').disabled = true;
+    $('chatInput').value = '';
+    $('chatInput').style.height = 'auto';
+
+    await pushMessage('user', text, false);
+
+    const responders = pickResponders(text);
+    const live = hasLiveAiKey();
+
+    for (const member of responders) {
+      showTyping(member);
+      try {
+        let reply = '';
+        let isDemo = !live;
+        if (live && aiKeys.geminiKey?.trim()) {
+          reply = await callGemini(member, text, activeRoom().messages);
+        } else if (live && aiKeys.openrouterKey?.trim()) {
+          reply = await callOpenRouter(member, text, activeRoom().messages);
+        } else {
+          await sleep(480 + Math.floor(Math.random() * 420));
+          reply = buildDemoReply(member, text);
+        }
+        showTyping(null);
+        await pushMessage(member.id, reply, isDemo);
+      } catch (err) {
+        showTyping(null);
+        await pushMessage(member.id, `(연결 오류로 데모 응답 전환: ${err.message})\n${buildDemoReply(member, text)}`, true);
+      }
+      await sleep(160);
+    }
+
+    isResponding = false;
+    $('btnSend').disabled = false;
+    $('chatInput').focus();
+  }
+
+  // Export Helpers
+  function buildMarkdown(room) {
+    const lines = room.messages.map((m, i) => {
+      const who = m.sender === 'user' ? 'user' : m.sender;
+      return `### ${String(i + 1).padStart(3, '0')}-${compactStamp()}-${who}.md (${m.time})\n\n${m.text}\n`;
+    }).join('\n');
+    return `# ${room.title}\n\n${lines}`;
+  }
+
+  function buildHabiseoDigest(room) {
+    const tail = room.messages.slice(-6).map(m => `- ${m.sender === 'user' ? '나' : memberById(m.sender).name}: ${m.text}`).join('\n');
+    return `Subject: [하비서] ai-hub 단톡방 요청 (${room.title})\n\n[최근 대화]\n${tail}\n\n[요청 사항]\n위 내용을 확인해 일정/알림 또는 Drive 정리를 진행해 주세요.`;
+  }
+
+  function copyText(text, label) {
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(() => toast(`${label} 복사 완료`)).catch(() => toast('복사 권한을 확인해 주세요'));
+    } else { toast('복사가 지원되지 않는 환경입니다'); }
+  }
+
+  function downloadFile(name, content, type = 'text/plain;charset=utf-8') {
+    const blob = new Blob([content], { type });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 400);
+  }
+
+  // Optional Supabase
+  async function connectSupabase(url, key, quiet = false) {
+    const st = $('sbStatus');
     try {
-      if (!url || !anonKey) throw new Error('URL과 Anon 키를 모두 입력하세요.');
-      if (anonKey.includes('service_role')) throw new Error('service_role 키는 브라우저에 입력할 수 없습니다.');
-      msgEl.textContent = '연결 중...';
+      if (!url || !key) throw new Error('URL과 Anon 키를 입력하세요.');
+      if (key.includes('service_role')) throw new Error('service_role 키는 브라우저에 넣으면 안 됩니다.');
+      st.textContent = '연결 중...';
       const mod = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm');
-      sbClient = mod.createClient(url, anonKey);
+      sbClient = mod.createClient(url, key);
       const { data: { session } } = await sbClient.auth.getSession();
       sbSession = session;
-      $('sbAuthBox').hidden = false;
-      badge.textContent = session ? '로그인됨' : '키 연결됨';
-      badge.className = 'status-tag ' + (session ? 'is-decided' : 'is-debating');
-      ind.classList.toggle('is-live', Boolean(session));
-      lbl.textContent = session ? 'Supabase 실시간 연결' : 'Supabase 로그인 대기';
-      $('sbSessionInfo').textContent = session ? `로그인: ${session.user.email}` : '아직 로그인되지 않았습니다.';
-      msgEl.textContent = session ? '실시간 DB 구독이 활성화되었습니다.' : '이메일 매직링크로 로그인하면 실시간 DB와 동기화됩니다.';
-      if (session) await subscribeSupabase();
-      if (!quiet) toast('Supabase 설정 확인 완료');
-    } catch (err) {
+      $('sbAuthRow').hidden = false;
+      st.textContent = session ? `실시간 연결됨 (${session.user.email})` : '키 확인 완료! 이메일 매직링크로 로그인하세요.';
+      if (session) await subscribeSb();
+      renderModeChip();
+      if (!quiet) toast('Supabase 확인 완료');
+    } catch (e) {
       sbClient = null;
-      badge.textContent = '연결 오류';
-      msgEl.textContent = err?.message || String(err);
-      if (!quiet) toast('Supabase 연결 오류');
+      st.textContent = `연결 실패: ${e.message}`;
+      renderModeChip();
     }
   }
 
-  async function subscribeSupabase() {
+  async function subscribeSb() {
     if (!sbClient || !sbSession) return;
     if (sbChannel) { await sbClient.removeChannel(sbChannel); sbChannel = null; }
-    await pullSupabaseRooms();
-    sbChannel = sbClient
-      .channel('ai-hub-live')
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, () => pullSupabaseRooms())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'rooms' }, () => pullSupabaseRooms())
+    sbChannel = sbClient.channel('kakao-hub')
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, payload => {
+        const row = payload.new;
+        if (!row) return;
+        const room = state.rooms.find(r => r.sbId === row.room_id) || activeRoom();
+        if (room.messages.some(m => m.text === row.body && m.sender === row.sender)) return;
+        room.messages.push({ id: row.id, sender: row.sender, text: row.body, time: timeLabel(new Date(row.created_at)), demo: false });
+        writeJson(STORAGE_KEY, state);
+        renderSidebar();
+        renderMessages(true);
+      })
       .subscribe();
   }
 
-  async function pullSupabaseRooms() {
-    if (!sbClient || !sbSession) return;
-    const { data: rooms, error } = await sbClient.from('rooms').select('*').order('created_at', { ascending: false }).limit(20);
-    if (error || !rooms?.length) return;
-    const { data: msgs } = await sbClient.from('messages').select('*').order('created_at', { ascending: true }).limit(500);
-    state.rooms = rooms.map(r => ({
-      id: r.slug,
-      sbId: r.id,
-      folder: r.drive_path?.split('/').pop() || r.slug,
-      topic: r.topic,
-      status: r.status,
-      context: '',
-      conclusion: r.conclusion || '',
-      exportedAt: r.exported_at,
-      messages: (msgs || []).filter(m => m.room_id === r.id).map((m, idx) => ({
-        seq: m.metadata?.seq || idx + 1,
-        round: m.round,
-        sender: m.sender,
-        stance: m.stance,
-        body: m.body,
-        ts: (m.created_at || '').slice(0, 16).replace(/[-:]/g, '').replace('T', '-'),
-        simulated: Boolean(m.metadata?.simulated),
-      })),
-    }));
-    if (!state.rooms.some(r => r.id === state.activeRoomId)) state.activeRoomId = state.rooms[0].id;
-    saveState();
-    renderAll();
-  }
+  // Drawer / Modal toggles
+  const setDrawer = open => { $('settingsDrawer').hidden = !open; $('backdrop').hidden = !open && !$('sidebar').classList.contains('is-open'); };
+  const setSidebar = open => { $('sidebar').classList.toggle('is-open', open); $('backdrop').hidden = !open && $('settingsDrawer').hidden; };
 
-  // Event Wiring
-  document.querySelectorAll('.nav-tab').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const target = btn.dataset.tab;
-      document.querySelectorAll('.nav-tab').forEach(b => b.setAttribute('aria-selected', String(b === btn)));
-      ['room', 'bridge', 'export', 'sync'].forEach(id => {
-        $(`panel-${id}`).hidden = id !== target;
-      });
-      if (target === 'bridge') renderBridge();
-      if (target === 'export') renderExport();
-      if (target === 'sync') renderSetup();
-    });
-  });
+  // Events
+  $('btnTheme').addEventListener('click', () => applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'));
+  $('btnOpenSidebar').addEventListener('click', () => setSidebar(true));
+  $('btnCloseSidebar').addEventListener('click', () => setSidebar(false));
+  $('btnOpenSettings').addEventListener('click', () => setDrawer(true));
+  $('btnModeChip').addEventListener('click', () => setDrawer(true));
+  $('btnConnectNow').addEventListener('click', () => setDrawer(true));
+  $('btnCloseSettings').addEventListener('click', () => setDrawer(false));
+  $('btnHideBanner').addEventListener('click', () => { sessionStorage.setItem('hide_demo_banner', '1'); $('demoBanner').hidden = true; });
+  $('backdrop').addEventListener('click', () => { setDrawer(false); setSidebar(false); });
 
-  $('btnThemeToggle').addEventListener('click', () => {
-    const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-    applyTheme(next);
-  });
-
-  $('roomSelect').addEventListener('change', e => {
-    state.activeRoomId = e.target.value;
-    saveState();
+  $('roomList').addEventListener('click', e => {
+    const btn = e.target.closest('[data-room-id]');
+    if (!btn) return;
+    state.activeRoomId = btn.dataset.roomId;
+    writeJson(STORAGE_KEY, state);
+    setSidebar(false);
     renderAll();
   });
 
-  $('btnToggleNewRoom').addEventListener('click', () => {
-    $('newRoomForm').hidden = !$('newRoomForm').hidden;
+  $('mentionBar').addEventListener('click', e => {
+    const btn = e.target.closest('[data-target]');
+    if (!btn) return;
+    selectedTarget = btn.dataset.target;
+    renderMentionBar();
+    $('chatInput').focus();
   });
 
-  $('btnCreateRoom').addEventListener('click', async () => {
-    const topic = $('newRoomTopic').value.trim();
-    if (!topic) return toast('토론 주제를 입력해 주세요.');
-    const slug = slugify($('newRoomSlug').value || topic);
-    if (state.rooms.some(r => r.id === slug)) return toast(`이미 있는 slug입니다: ${slug}`);
-    const context = $('newRoomContext').value.trim();
-    const folder = `${fmtNow().slice(0, 8)}-${slug}`;
-    const room = { id: slug, folder, topic, status: 'open', context, conclusion: '', exportedAt: null, messages: [] };
+  $('chatInput').addEventListener('input', e => {
+    e.target.style.height = 'auto';
+    e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`;
+  });
+
+  $('chatInput').addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      $('chatForm').requestSubmit();
+    }
+  });
+
+  $('chatForm').addEventListener('submit', e => {
+    e.preventDefault();
+    handleUserSend($('chatInput').value);
+  });
+
+  // New Room
+  $('btnNewRoom').addEventListener('click', () => { $('newRoomModal').hidden = false; $('newRoomInput').focus(); });
+  $('btnCloseNewRoom').addEventListener('click', () => { $('newRoomModal').hidden = true; });
+  $('btnConfirmNewRoom').addEventListener('click', async () => {
+    const title = $('newRoomInput').value.trim();
+    if (!title) return toast('방 제목을 입력해 주세요');
+    const id = `room-${Date.now()}`;
+    const room = {
+      id, title, dateLabel: '오늘',
+      messages: [{ id: `w_${Date.now()}`, sender: 'gemini', text: `"${title}" 방을 열었어요! 편하게 말씀해 주세요.`, time: timeLabel(), demo: !hasLiveAiKey() }],
+    };
     if (sbClient && sbSession) {
-      const { data, error } = await sbClient.from('rooms').insert({ slug, topic, status: 'open', drive_path: `ai-hub/01_rooms/${folder}` }).select().single();
-      if (!error && data) room.sbId = data.id;
+      const { data } = await sbClient.from('rooms').insert({ slug: id, topic: title, status: 'open' }).select().single();
+      if (data?.id) room.sbId = data.id;
     }
     state.rooms.unshift(room);
-    state.activeRoomId = slug;
-    $('newRoomTopic').value = '';
-    $('newRoomSlug').value = '';
-    $('newRoomContext').value = '';
-    $('newRoomForm').hidden = true;
-    saveState();
+    state.activeRoomId = id;
+    writeJson(STORAGE_KEY, state);
+    $('newRoomInput').value = '';
+    $('newRoomModal').hidden = true;
+    setSidebar(false);
     renderAll();
-    toast(`새 토론방 생성: ${slug}`);
   });
 
-  $('msgSender').addEventListener('change', renderRoomsBar);
-  $('filterSender').addEventListener('change', renderTimeline);
-  $('filterRound').addEventListener('change', renderTimeline);
+  // Summary Modal
+  $('btnSummary').addEventListener('click', () => {
+    $('summaryContent').textContent = buildMarkdown(activeRoom());
+    $('summaryModal').hidden = false;
+  });
+  $('btnCloseSummary').addEventListener('click', () => { $('summaryModal').hidden = true; });
+  $('btnCopySummary').addEventListener('click', () => copyText($('summaryContent').textContent, '대화 요약'));
+  $('btnSummaryDownload').addEventListener('click', () => downloadFile(`${activeRoom().id}.md`, $('summaryContent').textContent, 'text/markdown;charset=utf-8'));
 
-  $('btnAppendMsg').addEventListener('click', async () => {
-    const body = $('msgBody').value.trim();
-    if (!body) return toast('발언 내용을 입력해 주세요.');
-    const fn = await appendMsg($('msgSender').value, $('msgRound').value, $('msgStance').value, body, false);
-    $('msgBody').value = '';
-    toast(`추가 완료: ${fn}`);
+  // AI Keys
+  $('btnSaveAiKeys').addEventListener('click', () => {
+    aiKeys = {
+      geminiKey: $('geminiKeyInput').value.trim(),
+      geminiModel: $('geminiModelInput').value.trim() || 'gemini-2.5-flash',
+      openrouterKey: $('openrouterKeyInput').value.trim(),
+    };
+    writeJson(AI_KEY_STORE, aiKeys);
+    $('aiKeyStatus').textContent = hasLiveAiKey() ? '저장 완료! 이제 메시지 전송 시 진짜 AI가 답해요.' : '키가 비어 있어 데모 모드로 유지됩니다.';
+    renderModeChip();
+    toast(hasLiveAiKey() ? '실시간 AI 응답 켜짐!' : '데모 모드 유지');
+  });
+  $('btnClearAiKeys').addEventListener('click', () => {
+    aiKeys = { geminiKey: '', geminiModel: 'gemini-2.5-flash', openrouterKey: '' };
+    writeJson(AI_KEY_STORE, aiKeys);
+    $('geminiKeyInput').value = ''; $('openrouterKeyInput').value = '';
+    $('aiKeyStatus').textContent = '저장된 키를 모두 삭제했습니다.';
+    renderModeChip();
   });
 
-  $('btnSimRound').addEventListener('click', async () => {
+  // Supabase
+  $('btnSaveSb').addEventListener('click', () => {
+    const url = $('sbUrlInput').value.trim();
+    const key = $('sbAnonInput').value.trim();
+    writeJson(SB_CFG_KEY, { url, key });
+    connectSupabase(url, key, false);
+  });
+  $('btnClearSb').addEventListener('click', async () => {
+    if (sbClient && sbChannel) await sbClient.removeChannel(sbChannel);
+    sbClient = null; sbChannel = null; sbSession = null;
+    try { localStorage.removeItem(SB_CFG_KEY); } catch {}
+    $('sbUrlInput').value = ''; $('sbAnonInput').value = '';
+    $('sbAuthRow').hidden = true;
+    $('sbStatus').textContent = '연결을 해제했습니다.';
+    renderModeChip();
+  });
+  $('btnSbMagic').addEventListener('click', async () => {
+    if (!sbClient) return toast('먼저 Supabase를 연결하세요');
+    const email = $('sbEmailInput').value.trim();
+    if (!email) return toast('이메일을 입력하세요');
+    const { error } = await sbClient.auth.signInWithOtp({ email, options: { emailRedirectTo: window.location.href } });
+    toast(error ? `오류: ${error.message}` : '로그인 매직링크를 보냈어요');
+  });
+
+  // Paste bridge
+  $('btnCopyContext').addEventListener('click', () => {
     const r = activeRoom();
-    const turns = [
-      { sender: 'grok', round: 2, stance: '반론', body: `[예시] "${r.topic}"에서 가장 흔한 실패 원인은 규칙이 너무 복잡한 것입니다. 1주일 안에 검증 가능한 지표 1개만 남기세요.` },
-      { sender: 'gpt', round: 2, stance: '실행', body: '[예시] 1단계: 핵심 목표 1줄 → 2단계: 하비서에게 일정/알림 1건 위임 → 3단계: 7일 후 02_decisions/ 회고.' },
-      { sender: 'muse', round: 2, stance: '근거', body: '[예시] 추가 과금 0원 유지와 기존 도구(Drive·Gmail) 재사용이 장기 지속률에 가장 유리합니다.' },
-      { sender: 'gemini', round: 3, stance: '합의', body: '[예시 종합] 최소 규칙으로 1주 실행 후 결론만 1회 Export하고, 실무는 하비서·뮤즈로 위임합니다.' },
-    ];
-    for (const t of turns) await appendMsg(t.sender, t.round, t.stance, t.body, true);
-    toast('예시 R2~R3 발언 4건 추가됨');
+    const tail = r.messages.slice(-6).map(m => `${m.sender === 'user' ? '나' : memberById(m.sender).name}: ${m.text}`).join('\n');
+    copyText(`[${r.title}]\n${tail}\n\n짧고 핵심만 한국어로 답해 주세요.`, '질문용 요약');
+  });
+  $('btnPasteAppend').addEventListener('click', async () => {
+    const body = $('pasteBody').value.trim();
+    if (!body) return toast('답변을 붙여넣어 주세요');
+    await pushMessage($('pasteSender').value, body, false);
+    $('pasteBody').value = '';
+    setDrawer(false);
+    toast('단톡방 말풍선으로 추가했어요');
   });
 
-  $('btnResetDemo').addEventListener('click', () => {
-    state = defaultState();
-    saveState();
-    renderAll();
-    toast('예시 상태로 초기화 완료');
-  });
-
-  $('btnDecide').addEventListener('click', async () => {
-    const room = activeRoom();
-    if (room.exportedAt) return toast(`이미 확정·잠금 완료 (${room.exportedAt})`);
-    const conclusion = $('decideConclusion').value.trim();
-    if (!conclusion) return toast('최종 결론을 입력해 주세요.');
-    const ts = fmtNow();
-    room.status = 'decided';
-    room.conclusion = conclusion;
-    room.exportedAt = ts;
-    const h = $('decideActionHabiseo').value.trim();
-    const m = $('decideActionMuse').value.trim();
-    if (h) state.tickets.unshift({ id: `t${Date.now()}h`, roomSlug: room.id, assignee: 'habiseo', title: h, status: 'pending' });
-    if (m) state.tickets.unshift({ id: `t${Date.now()}m`, roomSlug: room.id, assignee: 'muse', title: m, status: 'pending' });
-    $('decideActionHabiseo').value = '';
-    $('decideActionMuse').value = '';
-    saveState();
-    renderAll();
-    if (sbClient && sbSession && room.sbId) {
-      await sbClient.from('rooms').update({ status: 'decided', conclusion, exported_at: new Date().toISOString() }).eq('id', room.sbId);
-    }
-    toast('결론 확정 & exported_at 잠금 완료');
-  });
-
-  ['bridgeTarget', 'bridgeRound'].forEach(id => $(id).addEventListener('change', renderBridge));
-  $('btnCopyPrompt').addEventListener('click', () => copyText($('bridgePromptOut').textContent, '프롬프트'));
-  $('btnAppendBridge').addEventListener('click', async () => {
-    const body = $('bridgeReply').value.trim();
-    if (!body) return toast('붙여넣은 답변이 비어 있습니다.');
-    const fn = await appendMsg($('bridgeTarget').value, $('bridgeRound').value, $('bridgeStance').value, body, false);
-    $('bridgeReply').value = '';
-    toast(`브리지 답변 저장: ${fn}`);
-  });
-
-  $('btnAddTicket').addEventListener('click', () => {
-    const title = $('newTicketTitle').value.trim();
-    if (!title) return toast('티켓 제목을 입력하세요.');
-    state.tickets.unshift({ id: `t${Date.now()}`, roomSlug: activeRoom().id, assignee: $('newTicketAssignee').value, title, status: 'pending' });
-    $('newTicketTitle').value = '';
-    saveState();
-    renderExport();
-    toast('실행 티켓 추가됨');
-  });
-
-  $('ticketList').addEventListener('change', e => {
-    const id = e.target.dataset.ticketId;
-    if (!id) return;
-    const t = state.tickets.find(x => x.id === id);
-    if (t) { t.status = e.target.checked ? 'done' : 'pending'; saveState(); renderExport(); }
-  });
-
-  $('btnCopyGmail').addEventListener('click', () => copyText($('gmailDigestOut').textContent, '[하비서] 메일'));
-  $('btnCopySwarm').addEventListener('click', () => copyText($('swarmPromptOut').textContent, '/swarm 프롬프트'));
-  $('btnCopySql').addEventListener('click', () => copyText($('sqlCodeOut').textContent, 'SQL 스키마'));
-
-  $('btnDownloadMd').addEventListener('click', () => {
-    const r = activeRoom();
-    const md = `# ${r.topic}\n\n- slug: \`${r.id}\`\n- status: \`${r.status}\`\n- exported_at: \`${r.exportedAt || 'null'}\`\n\n## 발언 로그\n\n` +
-      r.messages.map(m => `### ${msgFilename(m)} (${m.stance})\n\n${m.body}\n`).join('\n') +
-      (r.conclusion ? `\n## 최종 결론\n\n${r.conclusion}\n` : '');
-    downloadFile(`${r.folder}.md`, md, 'text/markdown;charset=utf-8');
-    toast(`${r.folder}.md 다운로드`);
-  });
-
-  $('btnExportJson').addEventListener('click', () => {
-    downloadFile('ai-hub-backup.json', JSON.stringify(state, null, 2), 'application/json;charset=utf-8');
-    toast('JSON 백업 다운로드');
-  });
-
-  $('btnImportJson').addEventListener('click', () => $('fileImportJson').click());
-  $('fileImportJson').addEventListener('change', e => {
+  // Exports
+  $('btnDownloadMd').addEventListener('click', () => downloadFile(`${activeRoom().id}.md`, buildMarkdown(activeRoom()), 'text/markdown;charset=utf-8'));
+  $('btnCopyHabiseo').addEventListener('click', () => copyText(buildHabiseoDigest(activeRoom()), '[하비서] 메일'));
+  $('btnExportJson').addEventListener('click', () => downloadFile('ai-hub-chat-backup.json', JSON.stringify(state, null, 2), 'application/json;charset=utf-8'));
+  $('btnImportJson').addEventListener('click', () => $('fileImport').click());
+  $('fileImport').addEventListener('change', e => {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
       try {
         const parsed = JSON.parse(String(reader.result));
-        if (!Array.isArray(parsed.rooms) || !parsed.rooms.length) throw new Error('rooms 배열이 없습니다.');
-        state = parsed;
-        saveState();
-        renderAll();
-        toast('JSON 백업 복원 완료');
-      } catch (err) { toast(`복원 실패: ${err.message}`); }
+        if (!Array.isArray(parsed.rooms) || !parsed.rooms.length) throw new Error('형식 오류');
+        state = parsed; writeJson(STORAGE_KEY, state); renderAll(); toast('백업 복원 완료');
+      } catch { toast('불러오기 실패'); }
     };
     reader.readAsText(file);
     e.target.value = '';
   });
-
-  $('btnSbConnect').addEventListener('click', async () => {
-    const url = $('sbUrl').value.trim();
-    const key = $('sbAnonKey').value.trim();
-    if (!url || !key) return toast('Supabase URL과 Anon 키를 입력하세요.');
-    if (key.includes('service_role')) return toast('보안상 service_role 키는 금지됩니다.');
-    try { localStorage.setItem(SB_CFG_KEY, JSON.stringify({ url, key })); } catch {}
-    await initSupabase(url, key, false);
-  });
-
-  $('btnSbClear').addEventListener('click', async () => {
-    if (sbClient && sbChannel) await sbClient.removeChannel(sbChannel);
-    sbClient = null; sbChannel = null; sbSession = null;
-    try { localStorage.removeItem(SB_CFG_KEY); } catch {}
-    $('sbUrl').value = ''; $('sbAnonKey').value = '';
-    $('sbAuthBox').hidden = true;
-    $('sbBadge').textContent = '미연결';
-    $('sbBadge').className = 'status-tag';
-    $('syncIndicator').classList.remove('is-live');
-    $('syncLabel').textContent = '로컬 저장 모드';
-    $('sbStatusMsg').textContent = '로컬 모드로 전환되었습니다.';
-    toast('Supabase 연결 해제');
-  });
-
-  $('btnSbLogin').addEventListener('click', async () => {
-    if (!sbClient) return toast('먼저 Supabase URL/키를 연결하세요.');
-    const email = $('sbEmail').value.trim();
-    if (!email) return toast('이메일을 입력하세요.');
-    const { error } = await sbClient.auth.signInWithOtp({ email, options: { emailRedirectTo: window.location.href } });
-    if (error) return toast(`로그인 메일 오류: ${error.message}`);
-    toast('로그인 매직링크를 메일로 보냈습니다.');
+  $('btnResetAll').addEventListener('click', () => {
+    state = defaultState(); writeJson(STORAGE_KEY, state); renderAll(); setDrawer(false); toast('예시 대화로 초기화했습니다');
   });
 
   // Boot
   initTheme();
-  populateSelects();
+  $('geminiKeyInput').value = aiKeys.geminiKey || '';
+  $('geminiModelInput').value = aiKeys.geminiModel || 'gemini-2.5-flash';
+  $('openrouterKeyInput').value = aiKeys.openrouterKey || '';
+  if (hasLiveAiKey()) $('aiKeyStatus').textContent = '실시간 AI 응답이 켜져 있어요.';
   renderAll();
-  const savedSb = loadSbCfg();
+  const savedSb = readJson(SB_CFG_KEY, null);
   if (savedSb?.url && savedSb?.key) {
-    $('sbUrl').value = savedSb.url;
-    $('sbAnonKey').value = savedSb.key;
-    initSupabase(savedSb.url, savedSb.key, true);
+    $('sbUrlInput').value = savedSb.url;
+    $('sbAnonInput').value = savedSb.key;
+    connectSupabase(savedSb.url, savedSb.key, true);
   }
 })();
