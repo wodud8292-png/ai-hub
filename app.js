@@ -89,11 +89,13 @@
     try { localStorage.setItem(key, JSON.stringify(val)); } catch {}
   }
 
+  const GEMINI_FAST_MODEL = 'gemini-3.5-flash-lite';
   let state = readJson(STORAGE_KEY, null);
   if (!state?.rooms?.length) state = defaultState();
-  let aiKeys = readJson(AI_KEY_STORE, { geminiKey: '', geminiModel: 'gemini-helium', openrouterKey: '', replyMode: 'all' });
+  let aiKeys = readJson(AI_KEY_STORE, { geminiKey: '', geminiModel: 'gemini-helium', openrouterKey: '', replyMode: 'all', speedMode: 'hybrid' });
   if (aiKeys.geminiModel === 'gemini-2.5-flash') aiKeys.geminiModel = 'gemini-helium';
   if (!aiKeys.replyMode) aiKeys.replyMode = 'all';
+  if (!aiKeys.speedMode) aiKeys.speedMode = 'hybrid';
   let selectedTarget = 'all';
   let isResponding = false;
   let sbClient = null;
@@ -221,14 +223,17 @@
     }
   }
 
-  function showTyping(member) {
+  function showTyping(members) {
     const row = $('typingRow');
-    if (!member) { row.hidden = true; row.innerHTML = ''; return; }
+    const list = Array.isArray(members) ? members.filter(Boolean) : (members ? [members] : []);
+    if (!list.length) { row.hidden = true; row.innerHTML = ''; return; }
     row.hidden = false;
+    const avatars = list.slice(0, 3).map(m => `<div class="avatar" style="background:${m.color}" aria-hidden="true">${esc(m.badge)}</div>`).join('');
+    const names = list.map(m => esc(m.name)).join(' · ');
     row.innerHTML = `
-      <div class="avatar" style="background:${member.color};width:34px;height:34px;font-size:12px;">${esc(member.badge)}</div>
+      <div class="typing-avatars">${avatars}</div>
       <div class="typing-bubble">
-        <span><strong>${esc(member.name)}</strong> 입력 중</span>
+        <span><strong>${names}</strong> 입력 중</span>
         <span class="dots"><i></i><i></i><i></i></span>
       </div>`;
     $('messagesArea').scrollTop = $('messagesArea').scrollHeight;
@@ -241,15 +246,15 @@
     renderMessages();
   }
 
-  // Push message locally + optional Supabase
-  async function pushMessage(sender, text, demo = false) {
-    const room = activeRoom();
+  // Push message locally + optional Supabase (safe if user switches rooms mid-reply)
+  async function pushMessage(sender, text, demo = false, targetRoom = null) {
+    const room = targetRoom || activeRoom();
     const clientId = `m_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const msg = { id: clientId, sender, text: text.trim(), time: timeLabel(), demo };
     room.messages.push(msg);
     writeJson(STORAGE_KEY, state);
     renderSidebar();
-    renderMessages(true);
+    if (room.id === state.activeRoomId) renderMessages(true);
     if (sbClient && sbSession && room.sbId) {
       const { error } = await sbClient.from('messages').insert({
         room_id: room.sbId,
@@ -335,12 +340,27 @@
     return res;
   }
 
+  function resolveGeminiModelForMember(member) {
+    const mainModel = (aiKeys.geminiModel || 'gemini-helium').trim();
+    const mode = aiKeys.speedMode || 'hybrid';
+    if (mode === 'fast') return GEMINI_FAST_MODEL;
+    if (mode === 'hybrid') {
+      return (member.id === 'gemini' || member.id === 'claude') ? mainModel : GEMINI_FAST_MODEL;
+    }
+    return mainModel;
+  }
+
   async function callGemini(member, userText, history) {
     const key = aiKeys.geminiKey.trim();
-    let model = (aiKeys.geminiModel || 'gemini-helium').trim();
+    const mainModel = (aiKeys.geminiModel || 'gemini-helium').trim();
+    let model = resolveGeminiModelForMember(member);
     const ctx = history.slice(-8).map(m => `${m.sender === 'user' ? '사용자' : memberById(m.sender).name}: ${m.text}`).join('\n');
     const prompt = `${member.persona}\n\n[최근 단톡방 대화]\n${ctx}\n\n방금 사용자 말: "${userText}"\n위 대화 맥락을 이어서 자연스럽게 한 번만 답하세요. 말머리 이름 표시는 빼고 본문만 적으세요.`;
     let res = await requestGemini(key, model, prompt);
+    if (res.status === 404 && model !== mainModel) {
+      model = mainModel;
+      res = await requestGemini(key, model, prompt);
+    }
     if (res.status === 404) {
       const alt = await discoverGeminiModel(key);
       if (alt && alt !== model) {
@@ -350,6 +370,10 @@
         if ($('geminiModelInput')) $('geminiModelInput').value = alt;
         res = await requestGemini(key, model, prompt);
       }
+    }
+    if (res.status === 429) {
+      await sleep(2200 + Math.floor(Math.random() * 500));
+      res = await requestGemini(key, model, prompt);
     }
     if (res.status === 429) throw new Error('분당 요청 한도 초과(429) — 잠시 후 다시 보내거나 ⚙️에서 핵심 3명 모드로 바꿔 보세요.');
     if (!res.ok) throw new Error(await extractApiError(res, `Gemini HTTP ${res.status}`));
@@ -366,7 +390,7 @@
     const ctx = history.slice(-8).map(m => `${m.sender === 'user' ? '사용자' : memberById(m.sender).name}: ${m.text}`).join('\n');
     let lastErr = null;
     for (const model of OPENROUTER_FREE_MODELS) {
-      const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      const sendOr = () => fetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
         headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -378,6 +402,11 @@
           max_tokens: 1024,
         }),
       });
+      let res = await sendOr();
+      if (res.status === 429) {
+        await sleep(2200 + Math.floor(Math.random() * 500));
+        res = await sendOr();
+      }
       if (res.status === 404) {
         lastErr = new Error(await extractApiError(res, `OpenRouter 모델 없음(${model})`));
         continue;
@@ -424,34 +453,47 @@
     $('chatInput').value = '';
     $('chatInput').style.height = 'auto';
 
-    await pushMessage('user', text, false);
+    const targetRoom = activeRoom();
+    await pushMessage('user', text, false, targetRoom);
 
     const responders = pickResponders(text);
     const live = hasLiveAiKey();
+    const BATCH_SIZE = 3;
 
-    for (let i = 0; i < responders.length; i++) {
-      const member = responders[i];
-      showTyping(member);
-      try {
-        let reply = '';
-        let isDemo = !live;
-        if (live && aiKeys.geminiKey?.trim()) {
-          reply = await callGemini(member, text, activeRoom().messages);
-        } else if (live && aiKeys.openrouterKey?.trim()) {
-          reply = await callOpenRouter(member, text, activeRoom().messages);
-        } else {
-          await sleep(480 + Math.floor(Math.random() * 420));
-          reply = buildDemoReply(member, text);
+    for (let start = 0; start < responders.length; start += BATCH_SIZE) {
+      const batch = responders.slice(start, start + BATCH_SIZE);
+      const batchHistory = [...targetRoom.messages];
+      const pending = [...batch];
+      if (targetRoom.id === state.activeRoomId) showTyping(pending);
+
+      await Promise.all(batch.map(async (member, idx) => {
+        try {
+          let reply = '';
+          let isDemo = !live;
+          if (live && aiKeys.geminiKey?.trim()) {
+            reply = await callGemini(member, text, batchHistory);
+          } else if (live && aiKeys.openrouterKey?.trim()) {
+            reply = await callOpenRouter(member, text, batchHistory);
+          } else {
+            await sleep(220 + idx * 240 + Math.floor(Math.random() * 140));
+            reply = buildDemoReply(member, text);
+          }
+          const pIdx = pending.indexOf(member);
+          if (pIdx >= 0) pending.splice(pIdx, 1);
+          if (targetRoom.id === state.activeRoomId) showTyping(pending);
+          await pushMessage(member.id, reply, isDemo, targetRoom);
+        } catch (err) {
+          const pIdx = pending.indexOf(member);
+          if (pIdx >= 0) pending.splice(pIdx, 1);
+          if (targetRoom.id === state.activeRoomId) showTyping(pending);
+          await pushMessage(member.id, `(연결 오류로 데모 응답 전환: ${err.message})\n${buildDemoReply(member, text)}`, true, targetRoom);
         }
-        showTyping(null);
-        await pushMessage(member.id, reply, isDemo);
-      } catch (err) {
-        showTyping(null);
-        await pushMessage(member.id, `(연결 오류로 데모 응답 전환: ${err.message})\n${buildDemoReply(member, text)}`, true);
-      }
-      if (i < responders.length - 1) await sleep(live ? 400 : 160);
+      }));
+
+      if (start + BATCH_SIZE < responders.length) await sleep(120);
     }
 
+    showTyping(null);
     isResponding = false;
     $('btnSend').disabled = false;
     $('chatInput').focus();
@@ -712,6 +754,7 @@
       geminiModel: $('geminiModelInput').value.trim() || 'gemini-helium',
       openrouterKey: $('openrouterKeyInput').value.trim(),
       replyMode: $('replyModeSelect').value || 'all',
+      speedMode: $('speedModeSelect').value || 'hybrid',
     };
     writeJson(AI_KEY_STORE, aiKeys);
     $('aiKeyStatus').textContent = hasLiveAiKey()
@@ -740,7 +783,7 @@
         const data = await res.json();
         const { text, reason } = extractGeminiText(data);
         if (!text) throw new Error(reason ? `응답 비어 있음 (${reason})` : '응답 비어 있음');
-        aiKeys = { geminiKey: gKey, geminiModel: model, openrouterKey: oKey, replyMode: $('replyModeSelect').value || 'all' };
+        aiKeys = { geminiKey: gKey, geminiModel: model, openrouterKey: oKey, replyMode: $('replyModeSelect').value || 'all', speedMode: $('speedModeSelect').value || 'hybrid' };
         writeJson(AI_KEY_STORE, aiKeys);
         st.textContent = `연결 성공! (${model} → "${text.slice(0, 16)}") 저장 완료`;
         renderModeChip();
@@ -748,7 +791,7 @@
       } else {
         const res = await fetch('https://openrouter.ai/api/v1/auth/key', { headers: { Authorization: `Bearer ${oKey}` } });
         if (!res.ok) throw new Error(await extractApiError(res, `OpenRouter HTTP ${res.status}`));
-        aiKeys = { geminiKey: '', geminiModel: $('geminiModelInput').value.trim() || 'gemini-helium', openrouterKey: oKey, replyMode: $('replyModeSelect').value || 'all' };
+        aiKeys = { geminiKey: '', geminiModel: $('geminiModelInput').value.trim() || 'gemini-helium', openrouterKey: oKey, replyMode: $('replyModeSelect').value || 'all', speedMode: $('speedModeSelect').value || 'hybrid' };
         writeJson(AI_KEY_STORE, aiKeys);
         st.textContent = `OpenRouter 키 연결 성공! (기본 모델: ${OPENROUTER_FREE_MODELS[0]}) 저장 완료`;
         renderModeChip();
@@ -763,10 +806,14 @@
     aiKeys.replyMode = $('replyModeSelect').value || 'all';
     writeJson(AI_KEY_STORE, aiKeys);
   });
-  $('btnClearAiKeys').addEventListener('click', () => {
-    aiKeys = { geminiKey: '', geminiModel: 'gemini-helium', openrouterKey: '', replyMode: 'all' };
+  $('speedModeSelect').addEventListener('change', () => {
+    aiKeys.speedMode = $('speedModeSelect').value || 'hybrid';
     writeJson(AI_KEY_STORE, aiKeys);
-    $('geminiKeyInput').value = ''; $('openrouterKeyInput').value = ''; $('geminiModelInput').value = 'gemini-helium'; $('replyModeSelect').value = 'all';
+  });
+  $('btnClearAiKeys').addEventListener('click', () => {
+    aiKeys = { geminiKey: '', geminiModel: 'gemini-helium', openrouterKey: '', replyMode: 'all', speedMode: 'hybrid' };
+    writeJson(AI_KEY_STORE, aiKeys);
+    $('geminiKeyInput').value = ''; $('openrouterKeyInput').value = ''; $('geminiModelInput').value = 'gemini-helium'; $('replyModeSelect').value = 'all'; $('speedModeSelect').value = 'hybrid';
     $('aiKeyStatus').textContent = '저장된 키를 모두 삭제했습니다.';
     renderModeChip();
   });
@@ -851,6 +898,7 @@
   $('geminiModelInput').value = aiKeys.geminiModel || 'gemini-helium';
   $('openrouterKeyInput').value = aiKeys.openrouterKey || '';
   $('replyModeSelect').value = aiKeys.replyMode || 'all';
+  $('speedModeSelect').value = aiKeys.speedMode || 'hybrid';
   if (hasLiveAiKey()) {
     $('aiKeyStatus').textContent = aiKeys.geminiKey?.trim()
       ? `실시간 AI 연결됨 (Gemini: ${aiKeys.geminiModel || 'gemini-helium'})`

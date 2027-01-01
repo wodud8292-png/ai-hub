@@ -395,17 +395,34 @@ html, body {
   margin: 10px auto 0;
 }
 .typing-row[hidden] { display: none; }
+.typing-avatars {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.typing-avatars .avatar {
+  width: 30px;
+  height: 30px;
+  font-size: 11px;
+  border: 2px solid var(--chat-bg);
+}
+.typing-avatars .avatar + .avatar {
+  margin-left: -10px;
+}
 .typing-bubble {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  max-width: calc(100% - 48px);
   background: var(--ai-bubble);
   color: var(--text-muted);
   font-size: 12.5px;
+  line-height: 1.35;
   padding: 8px 12px;
   border-radius: 14px;
   box-shadow: var(--shadow);
 }
+.typing-bubble .dots { flex-shrink: 0; }
 .dots { display: inline-flex; gap: 3px; }
 .dots i {
   width: 5px; height: 5px; border-radius: 50%;

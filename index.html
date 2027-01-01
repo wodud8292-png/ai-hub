@@ -122,6 +122,13 @@
             <option value="core">핵심 3명만 빠르게 (제미나이·클로드·GPT — 무료 한도 절약)</option>
           </select>
 
+          <label class="field-label" for="speedModeSelect">응답 속도 모드 (Gemini)</label>
+          <select id="speedModeSelect" class="drawer-input">
+            <option value="hybrid">균형 빠른 모드 (추천 — 제미나이·클로드만 메인, 나머지 Flash-Lite)</option>
+            <option value="fast">초고속 모드 (모두 gemini-3.5-flash-lite)</option>
+            <option value="same">품질 우선 (모두 선택한 메인 모델)</option>
+          </select>
+
           <label class="field-label" for="openrouterKeyInput">OpenRouter API Key (선택 · :free 모델용)</label>
           <input id="openrouterKeyInput" type="password" class="drawer-input" placeholder="sk-or-..." autocomplete="off" />
 
